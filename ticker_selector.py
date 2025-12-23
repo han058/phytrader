@@ -1,0 +1,111 @@
+"""Exchange metadata, public candle retrieval and descriptive statistics."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+import time
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import pyupbit
+import requests
+
+from ohlcv_timegrid import normalize_ohlcv_time_grid
+from upbit_rate_limiter import acquire_slot
+
+API_SINGLE_LIMIT = DEFAULT_OHLCV_COUNT = 200
+MAX_OHLCV_COUNT = 2000
+KST_TZ = ZoneInfo("Asia/Seoul")
+EXCLUDE_TICKERS = set()
+MARKET_INFO_CACHE_TTL_SEC = 60
+_korean_names = {}
+_warning_tickers = set()
+_market_info_loaded_at = 0
+_market_info_last_error = ""
+
+
+def _load_market_info():
+    """업비트 마켓 정보 로드 (한글명, 유의 종목)"""
+    global _korean_names, _warning_tickers
+    if _korean_names:
+        return
+    try:
+        res = requests.get("https://api.upbit.com/v1/market/all?isDetails=true", timeout=5)
+        for m in res.json():
+            ticker = m["market"]
+            _korean_names[ticker] = m["korean_name"]
+
+            # 유의 종목 (warning=true)
+            event = m.get("market_event", {})
+            if event.get("warning") is True:
+                _warning_tickers.add(ticker)
+    except Exception:
+        pass
+
+
+def get_korean_name(ticker: str) -> str:
+    """종목 코드를 한글명으로 변환"""
+    _load_market_info()
+    return _korean_names.get(ticker, ticker)
+
+
+def is_warning_ticker(ticker: str) -> bool:
+    """유의종목 여부 확인 (거래지원 종료 등)"""
+    _load_market_info()
+    return ticker in _warning_tickers
+
+
+def _respect_rate_limit():
+    global _last_call_ts
+    now = time.time()
+    elapsed = now - _last_call_ts
+    if elapsed < RATE_LIMIT_SEC:
+        time.sleep(RATE_LIMIT_SEC - elapsed)
+    _last_call_ts = time.time()
+
+
+def fetch_ohlcv(ticker: str, count: int = MAX_OHLCV_COUNT) -> Optional[pd.DataFrame]:
+    count = min(count, MAX_OHLCV_COUNT)
+    last_err = None
+    for _ in range(3):
+        try:
+            _respect_rate_limit()
+            df = pyupbit.get_ohlcv(ticker, interval="minute5", count=count)
+            if df is None or len(df) == 0:
+                continue
+            return df
+        except Exception as e:
+            last_err = e
+            time.sleep(0.2)
+    if last_err:
+        print(f"[WARN] OHLCV fetch 실패 {ticker}: {last_err}")
+    return None
+
+
+def _fetch_all_tickers() -> List[dict]:
+    """모든 KRW 마켓 종목 정보를 한 번에 가져옴"""
+    try:
+        res = requests.get(
+            "https://api.upbit.com/v1/ticker/all?quote_currencies=KRW",
+            timeout=10
+        )
+        return [t for t in res.json() if t["market"] not in EXCLUDE_TICKERS]
+    except Exception:
+        return []
+
+
+def top_turnover(limit: int) -> List[str]:
+    """거래대금 상위 종목 선정 (acc_trade_price 기준)"""
+    tickers = _fetch_all_tickers()
+    scored = [(t.get("acc_trade_price", 0), t["market"]) for t in tickers]
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [t for _, t in scored[:limit]]
+
+
+def top_risers(limit: int) -> List[str]:
+    """오늘 상승률 상위 종목 선정 (signed_change_rate 기준)"""
+    tickers = _fetch_all_tickers()
+    scored = [(t.get("signed_change_rate", 0), t["market"]) for t in tickers]
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [t for _, t in scored[:limit]]
