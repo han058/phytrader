@@ -12,9 +12,17 @@ from ohlcv_timegrid import interval_minutes, normalize_ohlcv_time_grid
 API_SINGLE_LIMIT = 200
 
 
-def fetch_ohlcv_period(ticker: str, interval: str = "minute5", days: int = 7) -> Optional[pd.DataFrame]:
+def fetch_ohlcv_period(
+    ticker: str,
+    interval: str = "minute5",
+    days: int = 7,
+    start_time: Optional[datetime] = None,
+    end_time: Optional[datetime] = None,
+) -> Optional[pd.DataFrame]:
     """
-    과거 N일치 OHLCV 데이터 가져오기
+    과거 OHLCV 데이터 가져오기
+    - days: N일치 데이터 (start_time/end_time 없을 때 사용)
+    - start_time/end_time: 특정 시간 범위 지정
     pyupbit은 한 번에 200개까지만 가져올 수 있으므로 반복 호출
     """
     all_data = []
@@ -30,9 +38,17 @@ def fetch_ohlcv_period(ticker: str, interval: str = "minute5", days: int = 7) ->
         candles_per_day = 288
         interval_minutes = 5
 
-    total_candles = candles_per_day * days
+    # 시작/종료 시각이 지정된 경우
+    if start_time and end_time:
+        duration = end_time - start_time
+        total_minutes = duration.total_seconds() / 60
+        total_candles = int(total_minutes / interval_minutes) + 100  # 여유분
+        to_date = end_time + timedelta(minutes=interval_minutes)
+    else:
+        total_candles = candles_per_day * days
+        to_date = None  # None이면 현재 시각 기준
+
     fetched = 0
-    to_date = None  # None이면 현재 시각 기준
 
     while fetched < total_candles:
         try:
@@ -52,6 +68,10 @@ def fetch_ohlcv_period(ticker: str, interval: str = "minute5", days: int = 7) ->
             oldest_time = df.index.min()
             to_date = oldest_time - timedelta(minutes=1)
 
+            # 시작 시각 이전이면 중단
+            if start_time and oldest_time < start_time:
+                break
+
             fetched += len(df)
             print(f"  가져온 데이터: {df.index.min()} ~ {df.index.max()} ({len(df)}개)")
             time.sleep(0.15)  # Rate limit
@@ -66,6 +86,13 @@ def fetch_ohlcv_period(ticker: str, interval: str = "minute5", days: int = 7) ->
     result = pd.concat(all_data)
     result = result.sort_index()
     result = result[~result.index.duplicated(keep='first')]
+
+    # 시작/종료 시각으로 필터링
+    if start_time:
+        result = result[result.index >= start_time]
+    if end_time:
+        result = result[result.index <= end_time]
+
     return result
 
 
