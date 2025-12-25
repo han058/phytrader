@@ -15,71 +15,68 @@ API_SINGLE_LIMIT = 200
 def fetch_ohlcv_period(
     ticker: str,
     interval: str = "minute5",
-    days: int = 1,
-    start_time: Optional[str] = "",
-    end_time: Optional[str] = "",
+    end_time: Optional[str] = None,
+    count: int = 200,
 ) -> Optional[pd.DataFrame]:
     """
     과거 OHLCV 데이터 가져오기
-    - days: N일치 데이터 (start_time/end_time 없을 때 사용)
-    - start_time/end_time: 특정 시간 범위 지정
-    pyupbit은 한 번에 200개까지만 가져올 수 있으므로 반복 호출
+    - end_time: 종료 시각 (KST, 'YYYY-MM-DD HH:mm' 또는 'YYYYMMDD HH:mm' 형식)
+    - count: 가져올 캔들 수 (기본 200)
     """
-    all_data = []
-
-    # 5분봉 기준 하루 = 288개
-    if interval == "minute5":
-        candles_per_day = 288
-        interval_minutes = 5
-    elif interval == "minute1":
-        candles_per_day = 1440
-        interval_minutes = 1
-    else:
-        candles_per_day = 288
-        interval_minutes = 5
-
-    # 시작/종료 시각이 지정된 경우
-    to_date = end_time
-    fetched = 0
-
     try:
-        count = 200
+        to_time_str = None
+        parsed_time_kst = None
+        if end_time is not None:
+            # 날짜 문자열 파싱 (KST 시간으로 해석)
+            try:
+                # 'YYYY-MM-DD HH:mm' 형식 시도
+                parsed_time_kst = datetime.strptime(end_time, "%Y-%m-%d %H:%M")
+            except ValueError:
+                try:
+                    # 'YYYYMMDD HH:mm' 형식 시도
+                    parsed_time_kst = datetime.strptime(end_time, "%Y%m%d %H:%M")
+                except ValueError:
+                    try:
+                        # 'YYYY-MM-DD HH:mm:ss' 형식 시도
+                        parsed_time_kst = datetime.strptime(end_time, "%Y-%m-%d %H:%M:%S")
+                    except ValueError:
+                        print(f"날짜 형식 오류: {end_time} (지원 형식: 'YYYY-MM-DD HH:mm' 또는 'YYYYMMDD HH:mm')")
+                        return None
 
-        if to_date is None:
+            # KST를 UTC로 변환 (KST = UTC + 9시간, 따라서 9시간을 빼야 함)
+            parsed_time_utc = parsed_time_kst - timedelta(hours=9)
+
+            # ISO 8601 형식 문자열로 변환 (Upbit API 요구사항)
+            # 형식: "YYYY-MM-DD HH:MM:SS" (UTC 시간)
+            to_time_str = parsed_time_utc.strftime("%Y-%m-%d %H:%M:%S")
+
+        if to_time_str is None:
             df = pyupbit.get_ohlcv(ticker, interval=interval, count=count)
         else:
-            df = pyupbit.get_ohlcv(ticker, interval=interval, count=count, to=to_date)
+            # ISO 8601 형식 문자열을 pyupbit에 전달
+            df = pyupbit.get_ohlcv(ticker, interval=interval, count=count, to=to_time_str)
 
         if df is None or len(df) == 0:
-            print("fail to fetch data")
+            print("데이터 가져오기 실패")
+            return None
 
-        all_data.append(df)
+        df = df.sort_index()
 
-        # 다음 호출을 위해 가장 오래된 캔들 시각 - 1분으로 설정
-        oldest_time = df.index.min()
-        to_date = oldest_time - timedelta(minutes=1)
+        # to 파라미터가 제대로 작동하지 않으면 경고만 출력 (필터링하지 않음)
+        if parsed_time_kst is not None:
+            max_time = df.index.max()
+            # df.index는 KST 시간이므로 KST로 비교
+            if max_time > parsed_time_kst:
+                print(f"  [경고] 요청한 종료 시각({end_time} KST)보다 최신 데이터가 반환됨: {max_time}")
 
-        fetched += len(df)
-        print(f"  가져온 데이터: {df.index.min()} ~ {df.index.max()} ({len(df)}개)")
-        time.sleep(0.15)  # Rate limit
+        print(f"  데이터: {df.index.min()} ~ {df.index.max()} ({len(df)}개)")
+        if parsed_time_kst is not None:
+            print(f"  요청한 종료 시각: {end_time} (KST)")
+        return df
 
     except Exception as e:
         print(f"Error fetching {ticker}: {e}")
-
-    if not all_data:
         return None
-
-    result = pd.concat(all_data)
-    result = result.sort_index()
-    result = result[~result.index.duplicated(keep='first')]
-
-    # 시작/종료 시각으로 필터링
-    if start_time:
-        result = result[result.index >= start_time]
-    if end_time:
-        result = result[result.index <= end_time]
-
-    return result
 
 
 def print_results(trades: List[Dict], stats: Dict):
