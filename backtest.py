@@ -16,8 +16,8 @@ def fetch_ohlcv_period(
     ticker: str,
     interval: str = "minute5",
     days: int = 1,
-    start_time: Optional[datetime] = None,
-    end_time: Optional[datetime] = None,
+    start_time: Optional[str] = "",
+    end_time: Optional[str] = "",
 ) -> Optional[pd.DataFrame]:
     """
     과거 OHLCV 데이터 가져오기
@@ -39,46 +39,32 @@ def fetch_ohlcv_period(
         interval_minutes = 5
 
     # 시작/종료 시각이 지정된 경우
-    if start_time and end_time:
-        duration = end_time - start_time
-        total_minutes = duration.total_seconds() / 60
-        total_candles = int(total_minutes / interval_minutes) + 100  # 여유분
-        to_date = end_time + timedelta(minutes=interval_minutes)
-    else:
-        total_candles = candles_per_day * days
-        to_date = None  # None이면 현재 시각 기준
-
+    to_date = end_time
     fetched = 0
 
-    while fetched < total_candles:
-        try:
-            count = min(200, total_candles - fetched)
+    try:
+        count = 200
 
-            if to_date is None:
-                df = pyupbit.get_ohlcv(ticker, interval=interval, count=count)
-            else:
-                df = pyupbit.get_ohlcv(ticker, interval=interval, count=count, to=to_date)
+        if to_date is None:
+            df = pyupbit.get_ohlcv(ticker, interval=interval, count=count)
+        else:
+            df = pyupbit.get_ohlcv(ticker, interval=interval, count=count, to=to_date)
 
-            if df is None or len(df) == 0:
-                break
+        if df is None or len(df) == 0:
+            print("fail to fetch data")
 
-            all_data.append(df)
+        all_data.append(df)
 
-            # 다음 호출을 위해 가장 오래된 캔들 시각 - 1분으로 설정
-            oldest_time = df.index.min()
-            to_date = oldest_time - timedelta(minutes=1)
+        # 다음 호출을 위해 가장 오래된 캔들 시각 - 1분으로 설정
+        oldest_time = df.index.min()
+        to_date = oldest_time - timedelta(minutes=1)
 
-            # 시작 시각 이전이면 중단
-            if start_time and oldest_time < start_time:
-                break
+        fetched += len(df)
+        print(f"  가져온 데이터: {df.index.min()} ~ {df.index.max()} ({len(df)}개)")
+        time.sleep(0.15)  # Rate limit
 
-            fetched += len(df)
-            print(f"  가져온 데이터: {df.index.min()} ~ {df.index.max()} ({len(df)}개)")
-            time.sleep(0.15)  # Rate limit
-
-        except Exception as e:
-            print(f"Error fetching {ticker}: {e}")
-            break
+    except Exception as e:
+        print(f"Error fetching {ticker}: {e}")
 
     if not all_data:
         return None
