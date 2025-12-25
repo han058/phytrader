@@ -15,7 +15,7 @@ API_SINGLE_LIMIT = 200
 def fetch_ohlcv_period(
     ticker: str,
     interval: str = "minute5",
-    days: int = 7,
+    days: int = 1,
     start_time: Optional[datetime] = None,
     end_time: Optional[datetime] = None,
 ) -> Optional[pd.DataFrame]:
