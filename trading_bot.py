@@ -42,3 +42,36 @@ class TradingBot:
                 f.write(line)
         except Exception as e:
             self.logger.error(f"trade log 기록 실패: {e}")
+
+    def _wait_for_order_fill(self, order_uuid: str, max_wait_sec: int = 3) -> Tuple[bool, float]:
+        """
+        지정가 주문 체결 대기
+
+        Returns:
+            (체결 여부, 체결 수량)
+        """
+        if not order_uuid:
+            return False, 0.0
+
+        for wait_sec in range(max_wait_sec):
+            time.sleep(1)
+            order_status = self.api.get_order(order_uuid)
+
+            if not order_status:
+                continue
+
+            state = order_status.get("state")
+            executed_vol = float(order_status.get("executed_volume", 0))
+
+            if state == "done" and executed_vol > 0:
+                # 체결 완료
+                return True, executed_vol
+            elif state == "cancel":
+                # 취소됨
+                return False, 0.0
+            elif state == "wait":
+                # 아직 미체결
+                continue
+
+        # 타임아웃: 미체결 상태
+        return False, 0.0
