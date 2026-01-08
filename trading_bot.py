@@ -75,3 +75,42 @@ class TradingBot:
 
         # 타임아웃: 미체결 상태
         return False, 0.0
+
+    def _get_actual_holding_info(self) -> Optional[Tuple[float, float, float]]:
+        """
+        실제 API로 보유 종목 정보 조회 (평균 매수가, 보유 수량, 실제 수익률)
+
+        Returns:
+            (평균 매수가, 보유 수량, 실제 수익률) 또는 None
+        """
+        # 보유 종목 조회
+        balances = self.api.get_balances()
+        if balances is None:
+            return None
+
+        # 티커에서 통화 추출 (예: KRW-BTC -> BTC)
+        currency = self.ticker.split("-")[1]
+
+        # 해당 통화 보유 정보 찾기
+        for balance in balances:
+            if balance.get("currency") == currency:
+                actual_balance = float(balance.get("balance", 0))
+                if actual_balance == 0:
+                    return None
+
+                avg_buy_price_str = balance.get("avg_buy_price", "0")
+                actual_avg_price = float(avg_buy_price_str) if avg_buy_price_str and avg_buy_price_str != "0" else None
+
+                if actual_avg_price and actual_avg_price > 0:
+                    # 현재가 조회
+                    current_price = self.api.get_current_price(self.ticker)
+                    if current_price:
+                        # 실제 수익률 계산
+                        actual_profit_rate = ((current_price - actual_avg_price) / actual_avg_price) * 100
+                        return actual_avg_price, actual_balance, actual_profit_rate
+                    else:
+                        return actual_avg_price, actual_balance, None
+                else:
+                    return None, actual_balance, None
+
+        return None
