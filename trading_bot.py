@@ -79,10 +79,14 @@ class TradingBot:
     def _get_actual_holding_info(self) -> Optional[Tuple[float, float, float]]:
         """
         실제 API로 보유 종목 정보 조회 (평균 매수가, 보유 수량, 실제 수익률)
+        수수료 0.05% 반영된 실질 수익률 반환
 
         Returns:
-            (평균 매수가, 보유 수량, 실제 수익률) 또는 None
+            (평균 매수가, 보유 수량, 실질 수익률) 또는 None
         """
+        # 수수료율 0.05% (매수/매도 각각)
+        FEE_RATE = 0.0005
+
         # 보유 종목 조회
         balances = self.api.get_balances()
         if balances is None:
@@ -105,8 +109,10 @@ class TradingBot:
                     # 현재가 조회
                     current_price = self.api.get_current_price(self.ticker)
                     if current_price:
-                        # 실제 수익률 계산
-                        actual_profit_rate = ((current_price - actual_avg_price) / actual_avg_price) * 100
+                        # 수수료 반영한 실질 수익률 계산
+                        net_buy_price = actual_avg_price * (1 + FEE_RATE)   # 매수 시 수수료 포함
+                        net_sell_price = current_price * (1 - FEE_RATE)     # 매도 시 수수료 차감
+                        actual_profit_rate = ((net_sell_price - net_buy_price) / net_buy_price) * 100
                         return actual_avg_price, actual_balance, actual_profit_rate
                     else:
                         return actual_avg_price, actual_balance, None
