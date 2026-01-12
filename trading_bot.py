@@ -12,6 +12,12 @@ from runtime_safety import is_non_live_trade_reason
 from ticker_selector import _current_krw_tick_size
 
 
+class TickerLoggerAdapter(logging.LoggerAdapter):
+    """로거에 [ticker] 프리픽스를 자동으로 추가하는 어댑터"""
+    def process(self, msg, kwargs):
+        return f"[{self.extra['ticker']}] {msg}", kwargs
+
+
 class TradingBot:
     _get_krw_tick_size = staticmethod(_current_krw_tick_size)
 
