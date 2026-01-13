@@ -110,8 +110,8 @@ def fetch_ohlcv_minutes_via_http(
             body = (r.text or "").replace("\n", " ")[:200]
             last_err = f"http_{r.status_code} body={body}"
             if r.status_code == 429:
-                # rate limit이면 점진적 백오프
-                time.sleep(0.5 + attempt * 0.5)
+                # rate limit이면 1초 쉬고 재시도 (최대 3회)
+                time.sleep(1.0)
                 continue
             time.sleep(0.2)
         except Exception as e:
