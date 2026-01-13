@@ -65,6 +65,63 @@ def _respect_rate_limit():
     _last_call_ts = time.time()
 
 
+def fetch_ohlcv_minutes_via_http(
+    ticker: str,
+    minutes: int,
+    count: int = 200,
+    max_retries: int = 3,
+) -> Optional[pd.DataFrame]:
+    """
+    Upbit public candles API를 직접 호출해 OHLCV를 DataFrame으로 변환.
+    pyupbit.get_ohlcv()가 빈 DF(len=0)로 떨어지는 경우의 원인(429/5xx/본문)을 로깅하기 위함.
+    """
+    url = f"https://api.upbit.com/v1/candles/minutes/{minutes}"
+    params = {"market": ticker, "count": int(min(count, 200))}
+
+    last_err: Optional[str] = None
+    for attempt in range(max_retries):
+        try:
+            _respect_rate_limit()
+            r = requests.get(url, params=params, timeout=5)
+            if r.status_code == 200:
+                data = r.json()
+                if not isinstance(data, list) or len(data) == 0:
+                    last_err = f"empty_body_or_not_list len={len(data) if isinstance(data, list) else 'NA'}"
+                    time.sleep(0.2)
+                    continue
+
+                rows = []
+                for it in reversed(data):  # 오래된 것부터
+                    rows.append(
+                        {
+                            "open": float(it["opening_price"]),
+                            "high": float(it["high_price"]),
+                            "low": float(it["low_price"]),
+                            "close": float(it["trade_price"]),
+                            "volume": float(it["candle_acc_trade_volume"]),
+                        }
+                    )
+                idx = pd.to_datetime([it["candle_date_time_kst"] for it in reversed(data)])
+                df = pd.DataFrame(rows, index=idx)
+                df.index.name = "time"
+                return df
+
+            # 비정상 상태코드 로깅 (429 등)
+            body = (r.text or "").replace("\n", " ")[:200]
+            last_err = f"http_{r.status_code} body={body}"
+            if r.status_code == 429:
+                # rate limit이면 점진적 백오프
+                time.sleep(0.5 + attempt * 0.5)
+                continue
+            time.sleep(0.2)
+        except Exception as e:
+            last_err = f"exception {e}"
+            time.sleep(0.2)
+
+    print(f"[KULLA] {get_korean_name(ticker)}({ticker}) df{minutes} HTTP 조회 실패: {last_err}")
+    return None
+
+
 def fetch_ohlcv(ticker: str, count: int = MAX_OHLCV_COUNT) -> Optional[pd.DataFrame]:
     count = min(count, MAX_OHLCV_COUNT)
     last_err = None
