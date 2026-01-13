@@ -125,16 +125,26 @@ def fetch_ohlcv_minutes_via_http(
 def fetch_ohlcv(ticker: str, count: int = MAX_OHLCV_COUNT) -> Optional[pd.DataFrame]:
     count = min(count, MAX_OHLCV_COUNT)
     last_err = None
-    for _ in range(3):
+    # 1) pyupbit로 1차 시도 (빠름). 실패/빈DF면 재시도.
+    for attempt in range(3):
         try:
             _respect_rate_limit()
             df = pyupbit.get_ohlcv(ticker, interval="minute5", count=count)
             if df is None or len(df) == 0:
+                last_err = "pyupbit_empty_df"
+                time.sleep(0.2)
                 continue
             return df
         except Exception as e:
             last_err = e
-            time.sleep(0.2)
+            # pyupbit는 내부적으로 requests를 쓰며, 429/일시 장애면 빈DF 또는 예외가 날 수 있음
+            time.sleep(0.2 + attempt * 0.2)
+
+    # 2) HTTP 직접 호출로 폴백 (상태코드/본문 로깅 + 429 백오프)
+    df_http = fetch_ohlcv_minutes_via_http(ticker, minutes=5, count=count, max_retries=3)
+    if df_http is not None and len(df_http) > 0:
+        return df_http
+
     if last_err:
         print(f"[WARN] OHLCV fetch 실패 {ticker}: {last_err}")
     return None
