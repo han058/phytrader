@@ -7,6 +7,7 @@ Slack 알림 유틸리티
 
 import json
 import time
+import logging
 import requests
 
 
@@ -23,6 +24,7 @@ def send_slack(message, add="성공", color="#36a64f", max_retries=3):
     Returns:
         bool: 전송 성공 여부
     """
+    logger = logging.getLogger("slack_notifier")
     webhook_url = os.environ.get("SLACK_WEBHOOK_URL")
     if not webhook_url:
         return False
@@ -48,17 +50,17 @@ def send_slack(message, add="성공", color="#36a64f", max_retries=3):
             else:
                 error_msg = f"Request to Slack returned an error {response.status_code}, the response is:\n{response.text}"
                 if attempt < max_retries - 1:
-                    print(f"[슬랙 알림 실패] {error_msg} (재시도 {attempt + 1}/{max_retries})")
+                    logger.warning(f"[슬랙 알림 실패] {error_msg} (재시도 {attempt + 1}/{max_retries})")
                     time.sleep(1 * (attempt + 1))  # 지수 백오프
                 else:
-                    print(f"[슬랙 알림 최종 실패] {error_msg}")
+                    logger.error(f"[슬랙 알림 최종 실패] {error_msg}")
                     return False
         except Exception as e:
             if attempt < max_retries - 1:
-                print(f"[슬랙 알림 예외] {type(e).__name__} (재시도 {attempt + 1}/{max_retries})")
+                logger.warning(f"[슬랙 알림 예외] {type(e).__name__} (재시도 {attempt + 1}/{max_retries})")
                 time.sleep(1 * (attempt + 1))
             else:
-                print(f"[슬랙 알림 최종 예외] {type(e).__name__}")
+                logger.error(f"[슬랙 알림 최종 예외] {type(e).__name__}")
                 return False
 
     return False
