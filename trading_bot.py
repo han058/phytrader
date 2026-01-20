@@ -125,9 +125,9 @@ class TradingBot:
                         actual_profit_rate = ((net_sell_price - net_buy_price) / net_buy_price) * 100
                         # 보유수량은 total 기준으로 반환 (가용+locked)
                         return actual_avg_price, total_balance, actual_profit_rate
-                    else:
+            else:
                         return actual_avg_price, total_balance, None
-                else:
+        else:
                     return None, total_balance, None
 
         return None
