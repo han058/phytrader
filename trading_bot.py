@@ -103,31 +103,31 @@ class TradingBot:
 
         # 해당 통화 보유 정보 찾기
         for balance in balances:
-            if balance.get("currency") == currency:
-                # Upbit: balance(가용) + locked(주문에 묶인 수량)
-                actual_balance = float(balance.get("balance", 0) or 0)
-                locked = float(balance.get("locked", 0) or 0)
-                total_balance = actual_balance + locked
-                if total_balance == 0:
-                    # "해당 통화가 존재하지만 보유수량 0" 상태를 구분하기 위해 tuple을 반환
-                    return None, 0.0, None
+            if balance.get("currency") != currency:
+                continue
+            # Upbit: balance(가용) + locked(주문에 묶인 수량)
+            actual_balance = float(balance.get("balance", 0) or 0)
+            locked = float(balance.get("locked", 0) or 0)
+            total_balance = actual_balance + locked
+            if total_balance == 0:
+                # "해당 통화가 존재하지만 보유수량 0" 상태를 구분하기 위해 tuple을 반환
+                return None, 0.0, None
 
-                avg_buy_price_str = balance.get("avg_buy_price", "0")
-                actual_avg_price = float(avg_buy_price_str) if avg_buy_price_str and avg_buy_price_str != "0" else None
+            avg_buy_price_str = balance.get("avg_buy_price", "0")
+            actual_avg_price = float(avg_buy_price_str) if avg_buy_price_str and avg_buy_price_str != "0" else None
 
-                if actual_avg_price and actual_avg_price > 0:
-                    # 현재가 조회
-                    current_price = self.api.get_current_price(self.ticker)
-                    if current_price:
-                        # 수수료 반영한 실질 수익률 계산
-                        net_buy_price = actual_avg_price * (1 + FEE_RATE)   # 매수 시 수수료 포함
-                        net_sell_price = current_price * (1 - FEE_RATE)     # 매도 시 수수료 차감
-                        actual_profit_rate = ((net_sell_price - net_buy_price) / net_buy_price) * 100
-                        # 보유수량은 total 기준으로 반환 (가용+locked)
-                        return actual_avg_price, total_balance, actual_profit_rate
-            else:
-                        return actual_avg_price, total_balance, None
-        else:
-                    return None, total_balance, None
+            if actual_avg_price and actual_avg_price > 0:
+                # 현재가 조회
+                current_price = self.api.get_current_price(self.ticker)
+                if current_price:
+                    # 수수료 반영한 실질 수익률 계산
+                    net_buy_price = actual_avg_price * (1 + FEE_RATE)   # 매수 시 수수료 포함
+                    net_sell_price = current_price * (1 - FEE_RATE)     # 매도 시 수수료 차감
+                    actual_profit_rate = ((net_sell_price - net_buy_price) / net_buy_price) * 100
+                    # 보유수량은 total 기준으로 반환 (가용+locked)
+                    return actual_avg_price, total_balance, actual_profit_rate
+
+            # 평균 매수가가 없거나 현재가 조회 실패 시에도 수량은 반환
+            return actual_avg_price, total_balance, None
 
         return None
