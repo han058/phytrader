@@ -68,15 +68,21 @@ def _respect_rate_limit():
 def fetch_ohlcv_minutes_via_http(
     ticker: str,
     minutes: int,
-    count: int = 200,
+    count: int = API_SINGLE_LIMIT,
     max_retries: int = 3,
+    to: Optional[str] = None,
 ) -> Optional[pd.DataFrame]:
     """
     Upbit public candles API를 직접 호출해 OHLCV를 DataFrame으로 변환.
     pyupbit.get_ohlcv()가 빈 DF(len=0)로 떨어지는 경우의 원인(429/5xx/본문)을 로깅하기 위함.
+
+    Args:
+        to: ISO8601 형식 (예: '2026-01-21T21:00:00') - 해당 시각 이전 데이터 조회
     """
     url = f"https://api.upbit.com/v1/candles/minutes/{minutes}"
-    params = {"market": ticker, "count": int(min(count, 200))}
+    params = {"market": ticker, "count": int(min(count, API_SINGLE_LIMIT))}
+    if to:
+        params["to"] = to
 
     last_err: Optional[str] = None
     for attempt in range(max_retries):
@@ -123,25 +129,72 @@ def fetch_ohlcv_minutes_via_http(
 
 
 def fetch_ohlcv(ticker: str, count: int = MAX_OHLCV_COUNT) -> Optional[pd.DataFrame]:
+    """
+    5분봉 OHLCV 데이터를 가져옴. count > 200이면 페이지네이션으로 여러 번 요청.
+    Rate limit: 1초에 10건 (RATE_LIMIT_SEC=0.11)
+    """
     count = min(count, MAX_OHLCV_COUNT)
-    last_err = None
-    # 1) pyupbit로 1차 시도 (빠름). 실패/빈DF면 재시도.
-    for attempt in range(3):
-        try:
-            _respect_rate_limit()
-            df = pyupbit.get_ohlcv(ticker, interval="minute5", count=count)
-            if df is None or len(df) == 0:
-                last_err = "pyupbit_empty_df"
-                time.sleep(0.2)
-                continue
-            return df
-        except Exception as e:
-            last_err = e
-            # pyupbit는 내부적으로 requests를 쓰며, 429/일시 장애면 빈DF 또는 예외가 날 수 있음
-            time.sleep(0.2 + attempt * 0.2)
 
-    # 2) HTTP 직접 호출로 폴백 (상태코드/본문 로깅 + 429 백오프)
-    df_http = fetch_ohlcv_minutes_via_http(ticker, minutes=5, count=count, max_retries=3)
+    # count <= 200이면 단일 요청
+    if count <= API_SINGLE_LIMIT:
+        return _fetch_ohlcv_single(ticker, count)
+
+    # count > 200이면 페이지네이션으로 여러 번 요청 후 병합
+    dfs = []
+    remaining = count
+    to_time = None  # 첫 요청은 현재 시각부터
+
+    while remaining > 0:
+        fetch_count = min(remaining, API_SINGLE_LIMIT)
+        df_part = _fetch_ohlcv_single(ticker, fetch_count, to_time)
+
+        if df_part is None or len(df_part) == 0:
+            break
+
+        dfs.append(df_part)
+        remaining -= len(df_part)
+
+        # 다음 요청을 위해 가장 오래된 캔들 시각 - 1분을 to로 설정 (KST -> UTC 변환)
+        oldest_time = df_part.index[0]
+        oldest_utc = oldest_time - pd.Timedelta(hours=9, minutes=1)  # KST -> UTC 변환 + 1분 전
+        to_time = oldest_utc.strftime("%Y-%m-%dT%H:%M:%S")
+
+        if len(df_part) < fetch_count:
+            # 더 이상 데이터가 없음
+            break
+
+    if not dfs:
+        return None
+
+    # 오래된 것부터 최신 순으로 병합
+    result = pd.concat(dfs[::-1])
+    result = result[~result.index.duplicated(keep='last')]
+    result = result.sort_index()
+    return result
+
+
+def _fetch_ohlcv_single(ticker: str, count: int, to: Optional[str] = None) -> Optional[pd.DataFrame]:
+    """단일 요청으로 OHLCV 가져오기 (최대 200개)"""
+    count = min(count, API_SINGLE_LIMIT)
+    last_err = None
+
+    # 1) pyupbit로 1차 시도 (빠름). 실패/빈DF면 재시도. (to 미지원이므로 to 없을 때만)
+    if to is None:
+        for attempt in range(3):
+            try:
+                _respect_rate_limit()
+                df = pyupbit.get_ohlcv(ticker, interval="minute5", count=count)
+                if df is None or len(df) == 0:
+                    last_err = "pyupbit_empty_df"
+                    time.sleep(0.2)
+                    continue
+                return df
+            except Exception as e:
+                last_err = e
+                time.sleep(0.2 + attempt * 0.2)
+
+    # 2) HTTP 직접 호출로 폴백 (to 파라미터 지원)
+    df_http = fetch_ohlcv_minutes_via_http(ticker, minutes=5, count=count, max_retries=3, to=to)
     if df_http is not None and len(df_http) > 0:
         return df_http
 

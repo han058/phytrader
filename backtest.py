@@ -16,12 +16,12 @@ def fetch_ohlcv_period(
     ticker: str,
     interval: str = "minute5",
     end_time: Optional[str] = None,
-    count: int = 200,
+    count: int = 400,
 ) -> Optional[pd.DataFrame]:
     """
-    과거 OHLCV 데이터 가져오기
+    과거 OHLCV 데이터 가져오기 (페이지네이션 지원)
     - end_time: 종료 시각 (KST, 'YYYY-MM-DD HH:mm' 또는 'YYYYMMDD HH:mm' 형식)
-    - count: 가져올 캔들 수 (기본 200)
+    - count: 가져올 캔들 수 (기본 400, 200개 초과시 페이지네이션)
     """
     try:
         to_time_str = None
@@ -42,16 +42,44 @@ def fetch_ohlcv_period(
             parsed_time_utc = parsed_time_kst - timedelta(hours=9)
             to_time_str = parsed_time_utc.strftime("%Y-%m-%d %H:%M:%S")
 
-        if to_time_str is None:
-            df = pyupbit.get_ohlcv(ticker, interval=interval, count=count)
-        else:
-            df = pyupbit.get_ohlcv(ticker, interval=interval, count=count, to=to_time_str)
+        # 페이지네이션으로 데이터 수집
+        dfs = []
+        remaining = count
+        current_to = to_time_str
 
-        if df is None or len(df) == 0:
+        while remaining > 0:
+            fetch_count = min(remaining, API_SINGLE_LIMIT)
+
+            if current_to is None:
+                df_part = pyupbit.get_ohlcv(ticker, interval=interval, count=fetch_count)
+            else:
+                df_part = pyupbit.get_ohlcv(ticker, interval=interval, count=fetch_count, to=current_to)
+
+            if df_part is None or len(df_part) == 0:
+                break
+
+            dfs.append(df_part)
+            remaining -= len(df_part)
+
+            # 다음 요청을 위해 가장 오래된 캔들 시각 - 1분 (UTC)
+            oldest_time = df_part.index.min()
+            oldest_utc = oldest_time - timedelta(hours=9, minutes=1)  # KST -> UTC - 1분
+            current_to = oldest_utc.strftime("%Y-%m-%d %H:%M:%S")
+
+            if len(df_part) < fetch_count:
+                break
+
+            time.sleep(0.12)  # Rate limit
+
+        if not dfs:
             print("데이터 가져오기 실패")
             return None
 
+        # 병합 및 정렬
+        df = pd.concat(dfs)
+        df = df[~df.index.duplicated(keep='last')]
         df = df.sort_index()
+
         if parsed_time_kst is not None:
             max_time = df.index.max()
             if max_time > parsed_time_kst:
