@@ -27,33 +27,24 @@ def fetch_ohlcv_period(
         to_time_str = None
         parsed_time_kst = None
         if end_time is not None:
-            # 날짜 문자열 파싱 (KST 시간으로 해석)
             try:
-                # 'YYYY-MM-DD HH:mm' 형식 시도
                 parsed_time_kst = datetime.strptime(end_time, "%Y-%m-%d %H:%M")
             except ValueError:
                 try:
-                    # 'YYYYMMDD HH:mm' 형식 시도
                     parsed_time_kst = datetime.strptime(end_time, "%Y%m%d %H:%M")
                 except ValueError:
                     try:
-                        # 'YYYY-MM-DD HH:mm:ss' 형식 시도
                         parsed_time_kst = datetime.strptime(end_time, "%Y-%m-%d %H:%M:%S")
                     except ValueError:
                         print(f"날짜 형식 오류: {end_time} (지원 형식: 'YYYY-MM-DD HH:mm' 또는 'YYYYMMDD HH:mm')")
                         return None
 
-            # KST를 UTC로 변환 (KST = UTC + 9시간, 따라서 9시간을 빼야 함)
             parsed_time_utc = parsed_time_kst - timedelta(hours=9)
-
-            # ISO 8601 형식 문자열로 변환 (Upbit API 요구사항)
-            # 형식: "YYYY-MM-DD HH:MM:SS" (UTC 시간)
             to_time_str = parsed_time_utc.strftime("%Y-%m-%d %H:%M:%S")
 
         if to_time_str is None:
             df = pyupbit.get_ohlcv(ticker, interval=interval, count=count)
         else:
-            # ISO 8601 형식 문자열을 pyupbit에 전달
             df = pyupbit.get_ohlcv(ticker, interval=interval, count=count, to=to_time_str)
 
         if df is None or len(df) == 0:
@@ -61,19 +52,15 @@ def fetch_ohlcv_period(
             return None
 
         df = df.sort_index()
-
-        # to 파라미터가 제대로 작동하지 않으면 경고만 출력 (필터링하지 않음)
         if parsed_time_kst is not None:
             max_time = df.index.max()
-            # df.index는 KST 시간이므로 KST로 비교
             if max_time > parsed_time_kst:
-                print(f"  [경고] 요청한 종료 시각({end_time} KST)보다 최신 데이터가 반환됨: {max_time}")
+                print(f"  [경고] 요청 종료 시각({end_time} KST)보다 최신 데이터 반환: {max_time}")
 
         print(f"  데이터: {df.index.min()} ~ {df.index.max()} ({len(df)}개)")
         if parsed_time_kst is not None:
             print(f"  요청한 종료 시각: {end_time} (KST)")
         return df
-
     except Exception as e:
         print(f"Error fetching {ticker}: {e}")
         return None
@@ -92,6 +79,7 @@ def print_results(trades: List[Dict], stats: Dict):
     print(f"\n총 거래 수: {stats['total_trades']}")
     print(f"승리: {stats['wins']} / 패배: {stats['losses']}")
     print(f"승률: {stats['win_rate']:.1f}%")
+
     print(f"\n총 수익률: {stats['total_profit_pct']:+.2f}%")
     print(f"평균 수익률: {stats['avg_profit_pct']:+.2f}%")
     print(f"최대 수익: {stats['max_profit_pct']:+.2f}%")
@@ -106,10 +94,23 @@ def print_results(trades: List[Dict], stats: Dict):
     print(f"\n{'='*60}")
     print("개별 거래 내역 (전체)")
     print(f"{'='*60}")
-    print(f"{'No':>3} | {'진입시간':^14} | {'진입가':>12} | {'매도시간':^14} | {'매도가':>12} | {'수익률':>8} | {'이유'}")
-    print("-" * 90)
+    print(f"{'No':>3} | {'진입시간':^14} | {'진입가':>12} | {'매도시간':^14} | {'매도가':>12} | {'수익률':>8} | {'유형':^12} | {'이유'}")
+    print("-" * 110)
 
     for i, t in enumerate(trades, 1):
-        print(f"{i:3} | {t['entry_time'].strftime('%m/%d %H:%M'):^14} | {t['entry_price']:>12,.2f} | "
+        print(
+            f"{i:3} | {t['entry_time'].strftime('%m/%d %H:%M'):^14} | {t['entry_price']:>12,.2f} | "
               f"{t['exit_time'].strftime('%m/%d %H:%M'):^14} | {t['exit_price']:>12,.2f} | "
-              f"{t['profit_pct']:>+7.2f}% | {t['exit_reason']}")
+            f"{t['profit_pct']:>+7.2f}% | {t['entry_type']:^12} | {t['exit_reason']}"
+        )
+
+
+def _parse_end_date(end_time: Optional[str]) -> Optional[datetime]:
+    if end_time is None:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M", "%Y%m%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(end_time, fmt)
+        except ValueError:
+            continue
+    return None

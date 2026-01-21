@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Auto Runner Log Viewer</title>
+    <style>
+        body {
+            font-family: 'Courier New', monospace;
+            background-color: #1e1e1e;
+            color: #d4d4d4;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 {
+            color: #4ec9b0;
+            margin-bottom: 10px;
+        }
+        .topbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .top-links a {
+            color: #d4d4d4;
+            text-decoration: none;
+            font-size: 13px;
+            padding: 6px 10px;
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            background-color: #2d2d30;
+        }
+        .top-links a:hover {
+            background-color: #3a3a3d;
+        }
+        .controls {
+            margin-bottom: 20px;
+        }
+        button {
+            background-color: #0e639c;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            margin-right: 10px;
+            cursor: pointer;
+            border-radius: 4px;
+        }
+        button:hover {
+            background-color: #1177bb;
+        }
+        button:disabled {
+            background-color: #555;
+            cursor: not-allowed;
+        }
+        #log-container {
+            background-color: #252526;
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            padding: 15px;
+            max-height: 80vh;
+            overflow-y: auto;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+        .log-line {
+            margin: 2px 0;
+            word-wrap: break-word;
+        }
+        .log-line.error {
+            color: #f48771;
+        }
+        .log-line.warning {
+            color: #dcdcaa;
+        }
+        .log-line.info {
+            color: #4ec9b0;
+        }
+        .status {
+            display: inline-block;
+            margin-left: 10px;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+        }
+        .status.connected {
+            background-color: #0e7c0e;
+            color: white;
+        }
+        .status.disconnected {
+            background-color: #7c0e0e;
+            color: white;
+        }
+        .timestamp {
+            color: #858585;
+            margin-right: 10px;
+        }
+        .switch-container {
+            display: inline-flex;
+            align-items: center;
+            margin-left: 20px;
+            padding: 5px 10px;
+            background-color: #2d2d30;
+            border-radius: 4px;
+        }
+        .switch-label {
+            margin-right: 10px;
+            font-size: 14px;
+            color: #d4d4d4;
+        }
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 50px;
+            height: 26px;
+        }
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+        .slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: #7c0e0e;
+            transition: .3s;
+            border-radius: 26px;
+        }
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 20px;
+            width: 20px;
+            left: 3px;
+            bottom: 3px;
+            background-color: white;
+            transition: .3s;
+            border-radius: 50%;
+        }
+        input:checked + .slider {
+            background-color: #0e7c0e;
+        }
+        input:checked + .slider:before {
+            transform: translateX(24px);
+        }
+        .switch-status {
+            margin-left: 10px;
+            font-size: 12px;
+            font-weight: bold;
+        }
+        .switch-status.on {
+            color: #4ec9b0;
+        }
+        .switch-status.off {
+            color: #f48771;
+        }
+    </style>
+</head>
+<body>
+    <div class="topbar">
+        <h1>Auto Runner Log Viewer</h1>
+        <div class="top-links">
+            <a href="/trades" target="_blank" rel="noopener noreferrer">Trades</a>
+            <a href="/profits" target="_blank" rel="noopener noreferrer">Per-Coin PnL</a>
+            <a href="/readme" target="_blank" rel="noopener noreferrer">README</a>
+        </div>
+    </div>
+    <div class="controls">
+        <button id="clear-btn" onclick="clearLogs()">Clear</button>
+        <button id="scroll-btn" onclick="toggleAutoScroll()">Auto Scroll: ON</button>
+        <span id="status" class="status disconnected">Disconnected</span>
+        <div class="switch-container">
+            <span class="switch-label">매수 스위치:</span>
+            <label class="switch">
+                <input type="checkbox" id="trading-switch" onchange="toggleTrading()">
+                <span class="slider"></span>
+            </label>
+            <span id="switch-status" class="switch-status off">OFF</span>
+        </div>
+    </div>
+    <div id="log-container"></div>
+
+    <script>
+        let autoScroll = true;
+        let eventSource = null;
+        let logContainer = document.getElementById('log-container');
+        let statusEl = document.getElementById('status');
+        let scrollBtn = document.getElementById('scroll-btn');
+
+        function addLogLine(line, className = '') {
+            const logLine = document.createElement('div');
+            logLine.className = 'log-line ' + className;
+            if (line.includes('[ERROR]') || line.includes('error')) {
+                logLine.classList.add('error');
+            } else if (line.includes('[WARNING]') || line.includes('warning')) {
+                logLine.classList.add('warning');
+            } else if (line.includes('[INFO]') || line.includes('INFO')) {
+                logLine.classList.add('info');
+            }
+            logLine.textContent = line;
+            logContainer.appendChild(logLine);
+            if (autoScroll) {
+                logContainer.scrollTop = logContainer.scrollHeight;
+            }
+        }
+
+        function clearLogs() {
+            logContainer.innerHTML = '';
+        }
+
+        function toggleAutoScroll() {
+            autoScroll = !autoScroll;
+            scrollBtn.textContent = 'Auto Scroll: ' + (autoScroll ? 'ON' : 'OFF');
+        }
+
+        function toggleTrading() {
+            const checkbox = document.getElementById('trading-switch');
+            const newState = checkbox.checked ? 'on' : 'off';
+            fetch('/api/switch', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({state: newState})
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    updateSwitchUI(data.state === 'on');
+                } else {
+                    checkbox.checked = !checkbox.checked;
+                    alert('스위치 변경 실패: ' + data.error);
+                }
+            })
+            .catch(error => {
+                checkbox.checked = !checkbox.checked;
+                alert('스위치 변경 실패: ' + error);
+            });
+        }
+
+        function updateSwitchUI(isOn) {
+            const checkbox = document.getElementById('trading-switch');
+            const statusText = document.getElementById('switch-status');
+            checkbox.checked = isOn;
+            statusText.textContent = isOn ? 'ON' : 'OFF';
+            statusText.className = 'switch-status ' + (isOn ? 'on' : 'off');
+        }
+
+        function loadSwitchState() {
+            fetch('/api/switch')
+            .then(response => response.json())
+            .then(data => {
+                updateSwitchUI(data.state === 'on');
+            })
+            .catch(error => console.error('스위치 상태 조회 실패:', error));
+        }
+
+        function connect() {
+            if (eventSource) {
+                eventSource.close();
+            }
+            statusEl.textContent = 'Connecting...';
+            statusEl.className = 'status disconnected';
+            eventSource = new EventSource('/stream');
+            eventSource.onopen = function() {
+                statusEl.textContent = 'Connected';
+                statusEl.className = 'status connected';
+            };
+            eventSource.onmessage = function(event) {
+                const data = JSON.parse(event.data);
+                if (data.type === 'log') {
+                    addLogLine(data.line, data.class || '');
+                }
+            };
+            eventSource.onerror = function() {
+                statusEl.textContent = 'Disconnected';
+                statusEl.className = 'status disconnected';
+                setTimeout(connect, 3000);
+            };
+        }
+
+        connect();
+        loadSwitchState();
+    </script>
+</body>
+</html>

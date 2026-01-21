@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>README</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/github-markdown-css@5/github-markdown.min.css">
+  <style>
+    body {
+      margin: 0;
+      background: #1e1e1e;
+      color: #d4d4d4;
+    }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 16px;
+      border-bottom: 1px solid #3e3e42;
+      background: #1e1e1e;
+      position: sticky;
+      top: 0;
+    }
+    a { color: #4ec9b0; }
+    .wrap {
+      padding: 18px 16px 28px 16px;
+    }
+    .markdown-body {
+      box-sizing: border-box;
+      min-width: 200px;
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 24px;
+      background: #252526;
+      border: 1px solid #3e3e42;
+      border-radius: 8px;
+      color: #d4d4d4;
+    }
+    .markdown-body h1, .markdown-body h2, .markdown-body h3,
+    .markdown-body h4, .markdown-body h5, .markdown-body h6 {
+      color: #d4d4d4;
+    }
+    .markdown-body a { color: #4ec9b0; }
+    .markdown-body code, .markdown-body pre { background: #1e1e1e; }
+    .markdown-body table { display: block; width: 100%; overflow: auto; }
+    .fallback {
+      white-space: pre-wrap;
+      word-wrap: break-word;
+      background: #252526;
+      border: 1px solid #3e3e42;
+      border-radius: 8px;
+      padding: 16px;
+      max-width: 980px;
+      margin: 16px auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div><a href="/" rel="noopener noreferrer">← Back to Log Viewer</a></div>
+    <div><a href="/readme_raw" target="_blank" rel="noopener noreferrer">Raw</a></div>
+  </div>
+  <div class="wrap">
+    <article id="md" class="markdown-body" style="display:none;"></article>
+    <pre id="fallback" class="fallback">README 로딩 중...</pre>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+  <script>
+    async function loadReadme() {
+      const fallback = document.getElementById('fallback');
+      const mdEl = document.getElementById('md');
+      try {
+        const res = await fetch('/readme_raw', { cache: 'no-store' });
+        const text = await res.text();
+        fallback.textContent = text;
+        if (!window.marked || !window.DOMPurify) {
+          return;
+        }
+        marked.setOptions({
+          gfm: true,
+          breaks: true,
+          headerIds: true,
+          mangle: false
+        });
+        const rawHtml = marked.parse(text);
+        const clean = DOMPurify.sanitize(rawHtml, { USE_PROFILES: { html: true } });
+        mdEl.innerHTML = clean;
+        mdEl.style.display = 'block';
+        fallback.style.display = 'none';
+      } catch (e) {
+        fallback.textContent = 'README 로드 실패: ' + e;
+      }
+    }
+    loadReadme();
+  </script>
+</body>
+</html>
