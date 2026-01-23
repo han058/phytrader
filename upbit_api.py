@@ -26,11 +26,33 @@ class UpbitAPI:
         self.last_call_time[api_name] = time.time()
 
     def _retry_call(self, func, *args, max_retries=3, **kwargs):
+        func_name = getattr(func, '__name__', str(func))
         for attempt in range(max_retries):
             try:
                 return func(*args, **kwargs)
             except Exception as e:
-                self.logger.warning(f"API 실패({attempt+1}/{max_retries}): {e}")
+                # 티커 코드 추출 (첫 번째 인자 또는 kwargs의 ticker)
+                ticker = None
+                if args and isinstance(args[0], str) and args[0].startswith("KRW-"):
+                    ticker = args[0]
+                elif 'ticker' in kwargs:
+                    ticker = kwargs['ticker']
+
+                # 함수명과 인자를 포함한 상세 로그
+                args_str = ', '.join([str(a) for a in args[:2]])  # 처음 2개 인자만 표시
+                kwargs_str = ', '.join([f"{k}={v}" for k, v in list(kwargs.items())[:2]])  # 처음 2개만 표시
+                params = ', '.join(filter(None, [args_str, kwargs_str]))
+
+                # "Code not found" 에러인 경우 티커를 명확히 표시
+                error_msg = str(e)
+                if "Code not found" in error_msg or "not found" in error_msg.lower():
+                    if ticker:
+                        self.logger.warning(f"API 실패({attempt+1}/{max_retries}): {func_name} - 티커 코드 없음: {ticker} ({e})")
+                    else:
+                        self.logger.warning(f"API 실패({attempt+1}/{max_retries}): {func_name}({params}) - {e}")
+                else:
+                    self.logger.warning(f"API 실패({attempt+1}/{max_retries}): {func_name}({params}) - {e}")
+
                 if attempt < max_retries - 1:
                     time.sleep(1 * (attempt + 1))
                 else:
