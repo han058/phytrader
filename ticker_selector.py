@@ -25,6 +25,19 @@ _market_info_loaded_at = 0
 _market_info_last_error = ""
 
 
+def _atr_pct(df: pd.DataFrame, n: int = 14) -> pd.Series:
+    high = df["high"]
+    low = df["low"]
+    close = df["close"]
+    prev_close = close.shift(1)
+    tr = pd.concat(
+        [(high - low), (high - prev_close).abs(), (low - prev_close).abs()],
+        axis=1,
+    ).max(axis=1)
+    atr = tr.rolling(n).mean()
+    return (atr / close * 100.0)
+
+
 def _load_market_info():
     """업비트 마켓 정보 로드 (한글명, 유의 종목)"""
     global _korean_names, _warning_tickers
