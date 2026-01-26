@@ -130,4 +130,5 @@ class TradingBot:
             # 평균 매수가가 없거나 현재가 조회 실패 시에도 수량은 반환
             return actual_avg_price, total_balance, None
 
-        return None
+        # 해당 통화가 잔고 목록에 없으면 보유 없음으로 간주
+        return None, 0.0, None
