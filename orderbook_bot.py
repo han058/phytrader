@@ -26,10 +26,11 @@ class TradeStrengthWindow:
             elif side == "ASK":
                 sell += v
         total = buy + sell
-        if sell <= 1e-9:
-            s = 999.0 if buy > 0 else 0.0
+        if total <= 1e-9:
+            s = 0.0
         else:
-            s = (buy / sell) * 100.0
+            # 체결강도(%): 매수 체결금액 / (매수+매도) * 100
+            s = (buy / total) * 100.0
         return s, total
 
 
