@@ -141,6 +141,20 @@ def fetch_ohlcv_minutes_via_http(
     return None
 
 
+def _drop_incomplete_last_candle(df: pd.DataFrame, minutes: int = 5) -> pd.DataFrame:
+    """마지막 캔들이 미완성일 가능성이 있으면 제거."""
+    try:
+        if df is None or len(df) == 0:
+            return df
+        last_time = df.index[-1]
+        # df는 KST 기준 타임스탬프이므로 로컬 시간과 비교
+        if datetime.now() - last_time < pd.Timedelta(minutes=minutes):
+            return df.iloc[:-1]
+    except Exception:
+        return df
+    return df
+
+
 def fetch_ohlcv(ticker: str, count: int = MAX_OHLCV_COUNT) -> Optional[pd.DataFrame]:
     """
     5분봉 OHLCV 데이터를 가져옴. count > 200이면 페이지네이션으로 여러 번 요청.
@@ -150,7 +164,8 @@ def fetch_ohlcv(ticker: str, count: int = MAX_OHLCV_COUNT) -> Optional[pd.DataFr
 
     # count <= 200이면 단일 요청
     if count <= API_SINGLE_LIMIT:
-        return _fetch_ohlcv_single(ticker, count)
+        df = _fetch_ohlcv_single(ticker, count)
+        return _drop_incomplete_last_candle(df, minutes=5)
 
     # count > 200이면 페이지네이션으로 여러 번 요청 후 병합
     dfs = []
@@ -183,7 +198,7 @@ def fetch_ohlcv(ticker: str, count: int = MAX_OHLCV_COUNT) -> Optional[pd.DataFr
     result = pd.concat(dfs[::-1])
     result = result[~result.index.duplicated(keep='last')]
     result = result.sort_index()
-    return result
+    return _drop_incomplete_last_candle(result, minutes=5)
 
 
 def _fetch_ohlcv_single(ticker: str, count: int, to: Optional[str] = None) -> Optional[pd.DataFrame]:
