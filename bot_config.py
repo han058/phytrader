@@ -27,6 +27,10 @@ class Position:
         net_sell_price = current_price * (1 - FEE_RATE)
         return ((net_sell_price - net_buy_price) / net_buy_price) * 100
 
+    def get_gross_profit_rate(self, current_price: float) -> float:
+        """수수료 미반영 수익률(단순 진입가 대비)"""
+        return ((current_price - self.entry_price) / self.entry_price) * 100
+
     def get_peak_profit(self) -> float:
         """수수료 0.05% 반영된 최고점 실질 수익률"""
         FEE_RATE = 0.0005  # 0.05%
