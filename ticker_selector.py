@@ -117,7 +117,14 @@ def fetch_ohlcv_minutes_via_http(
                             "volume": float(it["candle_acc_trade_volume"]),
                         }
                     )
-                idx = pd.to_datetime([it["candle_date_time_kst"] for it in reversed(data)])
+                idx = pd.to_datetime(
+                    [it["candle_date_time_kst"] for it in reversed(data)],
+                    format="%Y-%m-%dT%H:%M:%S",
+                    errors="coerce",
+                )
+                if idx.isna().any():
+                    # Fallback for unexpected timestamp variants from API.
+                    idx = pd.to_datetime([it["candle_date_time_kst"] for it in reversed(data)], errors="coerce")
                 df = pd.DataFrame(rows, index=idx)
                 df.index.name = "time"
                 return df
