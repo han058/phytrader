@@ -18,12 +18,9 @@ class UpbitAPI:
 
 
     def _rate_limit(self, api_name: str):
-        now = time.time()
-        if api_name in self.last_call_time:
-            elapsed = now - self.last_call_time[api_name]
-            if elapsed < self.min_call_interval:
-                time.sleep(self.min_call_interval - elapsed)
-        self.last_call_time[api_name] = time.time()
+        _ = api_name
+        # Global limiter shared by all bot processes/runners.
+        acquire_slot(10)
 
     def _retry_call(self, func, *args, max_retries=3, **kwargs):
         func_name = getattr(func, '__name__', str(func))

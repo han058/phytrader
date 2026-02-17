@@ -44,6 +44,7 @@ def _load_market_info():
     if _korean_names:
         return
     try:
+        _respect_rate_limit()
         res = requests.get("https://api.upbit.com/v1/market/all?isDetails=true", timeout=5)
         for m in res.json():
             ticker = m["market"]
@@ -70,12 +71,8 @@ def is_warning_ticker(ticker: str) -> bool:
 
 
 def _respect_rate_limit():
-    global _last_call_ts
-    now = time.time()
-    elapsed = now - _last_call_ts
-    if elapsed < RATE_LIMIT_SEC:
-        time.sleep(RATE_LIMIT_SEC - elapsed)
-    _last_call_ts = time.time()
+    # Global limiter shared by multiple runner processes.
+    acquire_slot(10)
 
 
 def fetch_ohlcv_minutes_via_http(
@@ -158,7 +155,7 @@ def _drop_incomplete_last_candle(df: pd.DataFrame, minutes: int = 5) -> pd.DataF
 def fetch_ohlcv(ticker: str, count: int = MAX_OHLCV_COUNT) -> Optional[pd.DataFrame]:
     """
     5분봉 OHLCV 데이터를 가져옴. count > 200이면 페이지네이션으로 여러 번 요청.
-    Rate limit: 1초에 10건 (RATE_LIMIT_SEC=0.11)
+    Rate limit: 전역 1초 10건(프로세스 간 공유 limiter)
     """
     count = min(count, MAX_OHLCV_COUNT)
 
@@ -234,6 +231,7 @@ def _fetch_ohlcv_single(ticker: str, count: int, to: Optional[str] = None) -> Op
 def _fetch_all_tickers() -> List[dict]:
     """모든 KRW 마켓 종목 정보를 한 번에 가져옴"""
     try:
+        _respect_rate_limit()
         res = requests.get(
             "https://api.upbit.com/v1/ticker/all?quote_currencies=KRW",
             timeout=10
