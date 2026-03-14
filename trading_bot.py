@@ -49,6 +49,9 @@ class TradingBot:
         except Exception as e:
             self.logger.error(f"trade log 기록 실패: {e}")
 
+    def _clear_pending_buy_order(self):
+        self.pending_buy_order = None
+
     def _wait_for_order_fill(self, order_uuid: str, max_wait_sec: int = 3) -> Tuple[bool, float]:
         """
         지정가 주문 체결 대기
@@ -82,7 +85,7 @@ class TradingBot:
         # 타임아웃: 미체결 상태
         return False, 0.0
 
-    def _get_actual_holding_info(self) -> Optional[Tuple[float, float, float]]:
+    def _get_actual_holding_info(self, current_price_override: Optional[float] = None) -> Optional[Tuple[float, float, float]]:
         """
         실제 API로 보유 종목 정보 조회 (평균 매수가, 보유 수량, 실제 수익률)
         수수료 0.05% 반영된 실질 수익률 반환
@@ -118,7 +121,7 @@ class TradingBot:
 
             if actual_avg_price and actual_avg_price > 0:
                 # 현재가 조회
-                current_price = self.api.get_current_price(self.ticker)
+                current_price = current_price_override if current_price_override is not None else self.api.get_current_price(self.ticker)
                 if current_price:
                     # 수수료 반영한 실질 수익률 계산
                     net_buy_price = actual_avg_price * (1 + FEE_RATE)   # 매수 시 수수료 포함
