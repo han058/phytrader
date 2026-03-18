@@ -79,10 +79,13 @@ class UpbitAPI:
             self.logger.error(f"호가창 조회 실패: {e}")
             return None
 
-    def get_ohlcv(self, ticker: str, interval: str = "minute5", count: int = 20):
+    def get_ohlcv(self, ticker: str, interval: str = "minute5", count: int = 20, to=None):
         self._rate_limit("get_ohlcv")
         try:
-            return self._retry_call(pyupbit.get_ohlcv, ticker, interval=interval, count=count)
+            kwargs = {"interval": interval, "count": count}
+            if to is not None:
+                kwargs["to"] = to
+            return self._retry_call(pyupbit.get_ohlcv, ticker, **kwargs)
         except Exception as e:
             self.logger.error(f"OHLCV 조회 실패: {e}")
             return None
