@@ -52,6 +52,91 @@ class TradingBot:
     def _clear_pending_buy_order(self):
         self.pending_buy_order = None
 
+    def _get_resume_state_from_trade_log(self) -> dict:
+        """
+        현재 미청산 구간(마지막 SELL 이후)의 상태를 복구한다.
+        - 부분청산 여부/가격
+        - 추가매수 횟수
+        - 진입 시각
+        - 브레이크아웃 정책 메타(policy, sl)
+        """
+        state = {
+            "entry_time": None,
+            "extra_buy_count": 0,
+            "partial_taken": False,
+            "partial_fill_price": None,
+            "partial_sell_price": None,
+            "signal_policy_reason": None,
+            "dynamic_stop_loss_pct": None,
+        }
+        if not self.trade_log_path.exists():
+            return state
+
+        open_cycle_rows = []
+        try:
+            with self.trade_log_path.open("r", encoding="utf-8") as f:
+                reader = csv.reader(f)
+                for row in reader:
+                    if len(row) < 8:
+                        continue
+                    if row[1] != self.ticker:
+                        continue
+                    side = row[2].strip().upper()
+                    if side == "SELL":
+                        open_cycle_rows = []
+                        continue
+                    ts_raw = row[0].strip()
+                    price_raw = row[3].strip()
+                    vol_raw = row[4].strip()
+                    reason = ",".join(row[7:]).strip() if len(row) > 7 else ""
+                    try:
+                        ts = datetime.strptime(ts_raw, "%Y-%m-%d %H:%M:%S")
+                    except Exception:
+                        ts = None
+                    try:
+                        price = float(price_raw or 0.0)
+                    except Exception:
+                        price = 0.0
+                    try:
+                        volume = float(vol_raw or 0.0)
+                    except Exception:
+                        volume = 0.0
+                    open_cycle_rows.append(
+                        {
+                            "side": side,
+                            "ts": ts,
+                            "price": price,
+                            "volume": volume,
+                            "reason": reason,
+                        }
+                    )
+        except Exception as e:
+            self.logger.warning(f"resume 상태 복구 실패(trade log 파싱): {e}")
+            return state
+
+        if not open_cycle_rows:
+            return state
+
+        buy_rows = [r for r in open_cycle_rows if r["side"] == "BUY"]
+        if buy_rows:
+            state["entry_time"] = buy_rows[0]["ts"]
+            state["extra_buy_count"] = max(0, len(buy_rows) - 1)
+            reason = buy_rows[0]["reason"] or ""
+            if "policy=" in reason:
+                state["signal_policy_reason"] = reason.split("policy=", 1)[1].split(",", 1)[0].strip()
+            if "sl=" in reason:
+                try:
+                    sl_token = reason.split("sl=", 1)[1].split("%", 1)[0]
+                    state["dynamic_stop_loss_pct"] = float(sl_token.strip())
+                except Exception:
+                    pass
+
+        partial_rows = [r for r in position_cycle_rows if r["side"] == "PARTIAL_SELL"]
+        if partial_rows:
+            state["partial_taken"] = True
+            state["partial_fill_price"] = partial_rows[-1]["price"]
+        return state
+
     def _wait_for_order_fill(self, order_uuid: str, max_wait_sec: int = 3) -> Tuple[bool, float]:
         """
         지정가 주문 체결 대기
