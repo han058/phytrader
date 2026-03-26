@@ -51,17 +51,34 @@ class UpbitAPI:
                     self.logger.warning(f"API 실패({attempt+1}/{max_retries}): {func_name}({params}) - {e}")
 
                 if attempt < max_retries - 1:
-                    time.sleep(1 * (attempt + 1))
+                    base_delay = min(5.0, 0.6 * (2 ** attempt))
+                    jitter = random.uniform(0.0, 0.25 * (attempt + 1))
+                    time.sleep(base_delay + jitter)
                 else:
                     raise
 
     def get_current_price(self, ticker: str) -> Optional[float]:
         self._rate_limit("get_current_price")
+        now_ts = time.time()
+        cached = self._price_cache.get(ticker)
+        if cached:
+            cached_ts, cached_price = cached
+            if (now_ts - float(cached_ts)) <= self._price_cache_ttl_sec:
+                return float(cached_price)
         try:
             price = self._retry_call(pyupbit.get_current_price, ticker)
-            return float(price) if price else None
+            if price:
+                price_f = float(price)
+                self._price_cache[ticker] = (now_ts, price_f)
+                return price_f
+            return None
         except Exception as e:
             self.logger.error(f"현재가 조회 실패: {e}")
+            # 짧은 구간에서 조회 실패 시 직전 캐시를 폴백으로 사용
+            if cached:
+                cached_ts, cached_price = cached
+                if (now_ts - float(cached_ts)) <= 8.0:
+                    return float(cached_price)
             return None
 
     def get_orderbook(self, ticker: str) -> Optional[Dict]:
