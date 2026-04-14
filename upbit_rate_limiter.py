@@ -10,6 +10,7 @@ Goal:
 """
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import List
@@ -17,7 +18,10 @@ from typing import List
 import fcntl
 
 
-MAX_REQ_PER_SEC = 10
+# Upbit documented public/private REST limit is 10 req/s,
+# but using full 10 can still intermittently trigger 429 under
+# multi-process burst and network jitter. Keep safety headroom.
+MAX_REQ_PER_SEC = int(os.getenv("UPBIT_MAX_REQ_PER_SEC", "8"))
 WINDOW_SEC = 1.0
 LOCK_PATH = Path("/tmp/upbit_global_rate_limiter.lock")
 
@@ -75,4 +79,3 @@ def acquire_slot(max_req_per_sec: int = MAX_REQ_PER_SEC) -> None:
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
             time.sleep(wait_sec)
-
