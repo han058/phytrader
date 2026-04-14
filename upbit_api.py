@@ -20,11 +20,27 @@ class UpbitAPI:
     def _rate_limit(self, api_name: str):
         _ = api_name
         # Global limiter shared by all bot processes/runners.
-        acquire_slot(10)
+        acquire_slot()
+
+    def _is_rate_limited_error(self, err: Exception) -> bool:
+        msg = str(err).lower()
+        if "too many api requests" in msg:
+            return True
+        if "too many requests" in msg:
+            return True
+        if "rate limit" in msg:
+            return True
+        if "429" in msg:
+            return True
+        return False
 
     def _retry_call(self, func, *args, max_retries=3, **kwargs):
         func_name = getattr(func, '__name__', str(func))
         for attempt in range(max_retries):
+            # 첫 시도는 호출자에서 이미 슬롯을 확보했으므로,
+            # 재시도부터만 추가 슬롯을 확보한다.
+            if attempt > 0:
+                self._rate_limit(f"{func_name}.retry")
             try:
                 return func(*args, **kwargs)
             except Exception as e:
@@ -42,6 +58,7 @@ class UpbitAPI:
 
                 # "Code not found" 에러인 경우 티커를 명확히 표시
                 error_msg = str(e)
+                rate_limited = self._is_rate_limited_error(e)
                 if "Code not found" in error_msg or "not found" in error_msg.lower():
                     if ticker:
                         self.logger.warning(f"API 실패({attempt+1}/{max_retries}): {func_name} - 티커 코드 없음: {ticker} ({e})")
@@ -51,34 +68,24 @@ class UpbitAPI:
                     self.logger.warning(f"API 실패({attempt+1}/{max_retries}): {func_name}({params}) - {e}")
 
                 if attempt < max_retries - 1:
-                    base_delay = min(5.0, 0.6 * (2 ** attempt))
-                    jitter = random.uniform(0.0, 0.25 * (attempt + 1))
-                    time.sleep(base_delay + jitter)
+                    if rate_limited:
+                        wait_sec = 1.2 * (attempt + 1)
+                        self.logger.warning(
+                            f"429/RateLimit 감지: {func_name} 재시도 전 {wait_sec:.1f}s 대기"
+                        )
+                    else:
+                        wait_sec = 1.0 * (attempt + 1)
+                    time.sleep(wait_sec)
                 else:
                     raise
 
     def get_current_price(self, ticker: str) -> Optional[float]:
         self._rate_limit("get_current_price")
-        now_ts = time.time()
-        cached = self._price_cache.get(ticker)
-        if cached:
-            cached_ts, cached_price = cached
-            if (now_ts - float(cached_ts)) <= self._price_cache_ttl_sec:
-                return float(cached_price)
         try:
             price = self._retry_call(pyupbit.get_current_price, ticker)
-            if price:
-                price_f = float(price)
-                self._price_cache[ticker] = (now_ts, price_f)
-                return price_f
-            return None
+            return float(price) if price else None
         except Exception as e:
             self.logger.error(f"현재가 조회 실패: {e}")
-            # 짧은 구간에서 조회 실패 시 직전 캐시를 폴백으로 사용
-            if cached:
-                cached_ts, cached_price = cached
-                if (now_ts - float(cached_ts)) <= 8.0:
-                    return float(cached_price)
             return None
 
     def get_orderbook(self, ticker: str) -> Optional[Dict]:

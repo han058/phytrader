@@ -72,7 +72,7 @@ def is_warning_ticker(ticker: str) -> bool:
 
 def _respect_rate_limit():
     # Global limiter shared by multiple runner processes.
-    acquire_slot(10)
+    acquire_slot()
 
 
 def fetch_ohlcv_minutes_via_http(
