@@ -16,6 +16,56 @@ EXECUTION_DECISION_LOG = Path("decisions.jsonl")
 TRADE_RESULTS_LOG = Path("trade_results.log")
 
 
+def _append_signal_research_events(events: List[dict], logger) -> None:
+    """스캔 시점 feature 스냅샷을 JSONL로 저장한다."""
+    if not events:
+        return
+    try:
+        scan_ts = datetime.now().isoformat(timespec="seconds")
+        with SIGNAL_RESEARCH_LOG.open("a", encoding="utf-8") as f:
+            for ev in events:
+                payload = dict(ev)
+                payload.setdefault("scan_time", scan_ts)
+                f.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+        logger.info(f"[RESEARCH] signal observations 기록 {len(events)}건 → {SIGNAL_RESEARCH_LOG.name}")
+    except Exception as e:
+        logger.warning(f"[RESEARCH] signal observations 기록 실패: {e}")
+
+
+def _append_execution_decision(
+        ticker: str,
+        entry_type: str,
+        decision: str,
+        reason: str,
+        logger,
+        **details,
+) -> None:
+    """최종 실거래 의사결정을 JSONL로 저장한다."""
+    try:
+        payload = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "ticker": ticker,
+            "entry_type": entry_type,
+            "decision": decision,
+            "reason": reason,
+            "details": details,
+        }
+        with EXECUTION_DECISION_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+    except Exception as e:
+        logger.warning(f"[RESEARCH] execution decision 기록 실패: {e}")
+
+
+def _trading_day_kst() -> str:
+    """현재 거래일(09:00 KST 기준) ISO 날짜 문자열."""
+    if ZoneInfo is not None:
+        now_kst = datetime.now(tz=ZoneInfo("Asia/Seoul"))
+    else:
+        now_kst = datetime.now()
+    # 09:00 이전이면 전날 거래일
+    return (now_kst - timedelta(hours=9)).date().isoformat()
+
+
 def _sum_realized_profit_krw_on_date(target_date) -> float:
     """trade_results.log에서 target_date(KST 날짜)의 SELL+PARTIAL_SELL 실현손익(KRW) 합계."""
     total = 0.0

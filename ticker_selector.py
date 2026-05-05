@@ -25,6 +25,39 @@ _market_info_loaded_at = 0
 _market_info_last_error = ""
 
 
+def _candle_metrics(row: pd.Series) -> Dict[str, float]:
+    o = float(row["open"])
+    h = float(row["high"])
+    l = float(row["low"])
+    c = float(row["close"])
+    v = float(row["volume"])
+    value = float(row.get("value", c * v))
+    if not np.isfinite(value) or value <= 0:
+        value = c * v
+
+    rng = max(h - l, 1e-12)
+    body = c - o
+    upper = max(0.0, h - max(o, c))
+    lower = max(0.0, min(o, c) - l)
+    return {
+        "open": o,
+        "high": h,
+        "low": l,
+        "close": c,
+        "volume": v,
+        "value_krw": value,
+        "range": rng,
+        "range_pct": (rng / o * 100.0) if o > 0 else 0.0,
+        "body": body,
+        "body_pct": (body / o * 100.0) if o > 0 else 0.0,
+        "body_abs_pct": (abs(body) / o * 100.0) if o > 0 else 0.0,
+        "body_range": abs(body) / rng,
+        "upper_range": upper / rng,
+        "lower_range": lower / rng,
+        "close_pos": (c - l) / rng,
+    }
+
+
 def _atr_pct(df: pd.DataFrame, n: int = 14) -> pd.Series:
     high = df["high"]
     low = df["low"]
@@ -36,6 +69,36 @@ def _atr_pct(df: pd.DataFrame, n: int = 14) -> pd.Series:
     ).max(axis=1)
     atr = tr.rolling(n).mean()
     return (atr / close * 100.0)
+
+
+def _round_float(value: Any, ndigits: int = 4) -> Any:
+    try:
+        if value is None:
+            return None
+        f = float(value)
+        if not np.isfinite(f):
+            return None
+        return round(f, ndigits)
+    except Exception:
+        return value
+
+
+def _json_ready_features(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if not payload:
+        return {}
+    out: Dict[str, Any] = {}
+    for key, value in payload.items():
+        if isinstance(value, (np.integer,)):
+            out[key] = int(value)
+        elif isinstance(value, (np.floating, float, int)):
+            out[key] = _round_float(value)
+        elif isinstance(value, (datetime, pd.Timestamp)):
+            out[key] = str(value)
+        elif isinstance(value, dict):
+            out[key] = _json_ready_features(value)
+        else:
+            out[key] = value
+    return out
 
 
 def _load_market_info():
