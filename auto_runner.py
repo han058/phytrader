@@ -56,6 +56,15 @@ def _append_execution_decision(
         logger.warning(f"[RESEARCH] execution decision 기록 실패: {e}")
 
 
+def _optional_float(value: Any) -> Optional[float]:
+    try:
+        if value is None:
+            return None
+        return float(value)
+    except Exception:
+        return None
+
+
 def _trading_day_kst() -> str:
     """현재 거래일(09:00 KST 기준) ISO 날짜 문자열."""
     if ZoneInfo is not None:
