@@ -67,6 +67,7 @@ class TradingBot:
             "partial_fill_price": None,
             "partial_sell_price": None,
             "signal_policy_reason": None,
+            "signal_entry_guard": None,
             "dynamic_stop_loss_pct": None,
         }
         if not self.trade_log_path.exists():
@@ -124,6 +125,8 @@ class TradingBot:
             reason = buy_rows[0]["reason"] or ""
             if "policy=" in reason:
                 state["signal_policy_reason"] = reason.split("policy=", 1)[1].split(",", 1)[0].strip()
+            if "guard=" in reason:
+                state["signal_entry_guard"] = reason.split("guard=", 1)[1].split(",", 1)[0].strip()
             if "sl=" in reason:
                 try:
                     sl_token = reason.split("sl=", 1)[1].split("%", 1)[0]
