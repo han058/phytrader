@@ -66,13 +66,24 @@ def _optional_float(value: Any) -> Optional[float]:
 
 
 def _trading_day_kst() -> str:
-    """현재 거래일(09:00 KST 기준) ISO 날짜 문자열."""
+    """현재 거래일(09:00 KST ~ 다음날 08:59:59 KST 기준) ISO 날짜 문자열."""
     if ZoneInfo is not None:
         now_kst = datetime.now(tz=ZoneInfo("Asia/Seoul"))
     else:
         now_kst = datetime.now()
     # 09:00 이전이면 전날 거래일
     return (now_kst - timedelta(hours=9)).date().isoformat()
+
+
+def _trading_day_bounds_kst(trading_day: str) -> tuple[datetime, datetime]:
+    """거래일의 [09:00 KST, 다음날 09:00 KST) 범위."""
+    if ZoneInfo is not None:
+        day_start = datetime.fromisoformat(trading_day + "T09:00:00").replace(
+            tzinfo=ZoneInfo("Asia/Seoul")
+        )
+    else:
+        day_start = datetime.fromisoformat(trading_day + "T09:00:00")
+    return day_start, day_start + timedelta(days=1)
 
 
 def _sum_realized_profit_krw_on_date(target_date) -> float:
