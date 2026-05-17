@@ -101,6 +101,22 @@ def _json_ready_features(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+def _minutes_from_kst_open(ts: Any) -> Optional[int]:
+    try:
+        stamp = pd.Timestamp(ts)
+        if pd.isna(stamp):
+            return None
+        if stamp.tzinfo is not None:
+            stamp = stamp.tz_convert("Asia/Seoul").tz_localize(None)
+        open_day = stamp.date()
+        if stamp.hour < 9:
+            open_day = (stamp - pd.Timedelta(days=1)).date()
+        kst_open = pd.Timestamp(datetime(open_day.year, open_day.month, open_day.day, 9, 0))
+        return int((stamp - kst_open).total_seconds() // 60)
+    except Exception:
+        return None
+
+
 def _load_market_info():
     """업비트 마켓 정보 로드 (한글명, 유의 종목)"""
     global _korean_names, _warning_tickers
