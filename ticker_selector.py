@@ -117,6 +117,15 @@ def _minutes_from_kst_open(ts: Any) -> Optional[int]:
         return None
 
 
+def _coerce_kst_timestamp(stamp: Optional[Any] = None) -> pd.Timestamp:
+    if stamp is None:
+        return pd.Timestamp.now(tz=KST_TZ).tz_localize(None)
+    ts = pd.Timestamp(stamp)
+    if ts.tzinfo is not None:
+        return ts.tz_convert("Asia/Seoul").tz_localize(None)
+    return ts
+
+
 def _load_market_info():
     """업비트 마켓 정보 로드 (한글명, 유의 종목)"""
     global _korean_names, _warning_tickers
