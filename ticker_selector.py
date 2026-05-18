@@ -88,7 +88,9 @@ def _json_ready_features(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         return {}
     out: Dict[str, Any] = {}
     for key, value in payload.items():
-        if isinstance(value, (np.integer,)):
+        if isinstance(value, (bool, np.bool_)):
+            out[key] = bool(value)
+        elif isinstance(value, (np.integer,)):
             out[key] = int(value)
         elif isinstance(value, (np.floating, float, int)):
             out[key] = _round_float(value)
