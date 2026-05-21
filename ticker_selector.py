@@ -128,22 +128,32 @@ def _coerce_kst_timestamp(stamp: Optional[Any] = None) -> pd.Timestamp:
     return ts
 
 
-def _load_market_info():
+def _load_market_info(force: bool = False):
     """업비트 마켓 정보 로드 (한글명, 유의 종목)"""
-    global _korean_names, _warning_tickers
-    if _korean_names:
+    global _korean_names, _warning_tickers, _market_info_loaded_at
+    now = time.time()
+    if (
+        not force
+        and _korean_names
+        and now - float(_market_info_loaded_at or 0.0) < MARKET_INFO_CACHE_TTL_SEC
+    ):
         return
     try:
         _respect_rate_limit()
         res = requests.get("https://api.upbit.com/v1/market/all?isDetails=true", timeout=5)
+        names: Dict[str, str] = {}
+        warnings = set()
         for m in res.json():
             ticker = m["market"]
-            _korean_names[ticker] = m["korean_name"]
+            names[ticker] = m["korean_name"]
 
             # 유의 종목 (warning=true)
             event = m.get("market_event", {})
             if event.get("warning") is True:
-                _warning_tickers.add(ticker)
+                warnings.add(ticker)
+        _korean_names = names
+        _warning_tickers = warnings
+        _market_info_loaded_at = now
     except Exception:
         pass
 
