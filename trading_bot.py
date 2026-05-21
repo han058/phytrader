@@ -49,6 +49,25 @@ class TradingBot:
         except Exception as e:
             self.logger.error(f"trade log 기록 실패: {e}")
 
+    def _json_safe(self, value):
+        if isinstance(value, (datetime, pd.Timestamp)):
+            return value.isoformat()
+        if isinstance(value, dict):
+            return {str(k): self._json_safe(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._json_safe(v) for v in value]
+        if isinstance(value, (float, int, str, bool)) or value is None:
+            return value
+        try:
+            if pd.isna(value):
+                return None
+        except Exception:
+            pass
+        try:
+            return float(value)
+        except Exception:
+            return str(value)
+
     def _clear_pending_buy_order(self):
         self.pending_buy_order = None
 
