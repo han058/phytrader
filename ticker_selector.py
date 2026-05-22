@@ -362,3 +362,40 @@ def top_risers(limit: int) -> List[str]:
     scored = [(t.get("signed_change_rate", 0), t["market"]) for t in tickers]
     scored.sort(key=lambda x: x[0], reverse=True)
     return [t for _, t in scored[:limit]]
+
+
+def _normalize_kst_naive_time(ts: Any) -> Optional[pd.Timestamp]:
+    try:
+        stamp = pd.Timestamp(ts)
+        if pd.isna(stamp):
+            return None
+        if stamp.tzinfo is None:
+            return stamp.tz_localize(None)
+        return stamp.tz_convert(KST_TZ).tz_localize(None)
+    except Exception:
+        return None
+
+
+def _kst_time_to_utc_ms(ts: Any) -> Optional[int]:
+    try:
+        stamp = pd.Timestamp(ts)
+        if pd.isna(stamp):
+            return None
+        if stamp.tzinfo is None:
+            aware = stamp.tz_localize(KST_TZ)
+        else:
+            aware = stamp.tz_convert(KST_TZ)
+        return int(aware.tz_convert(timezone.utc).timestamp() * 1000)
+    except Exception:
+        return None
+
+
+def _pct_change_pct(curr: Any, prev: Any) -> Optional[float]:
+    try:
+        curr_f = float(curr)
+        prev_f = float(prev)
+        if not np.isfinite(curr_f) or not np.isfinite(prev_f) or prev_f <= 0:
+            return None
+        return (curr_f / prev_f - 1.0) * 100.0
+    except Exception:
+        return None
