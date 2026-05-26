@@ -215,6 +215,7 @@ def fetch_ohlcv_minutes_via_http(
                             "low": float(it["low_price"]),
                             "close": float(it["trade_price"]),
                             "volume": float(it["candle_acc_trade_volume"]),
+                            "trade_value": float(it.get("candle_acc_trade_price") or 0.0),
                         }
                     )
                 idx = pd.to_datetime(
