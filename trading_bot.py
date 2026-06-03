@@ -40,6 +40,17 @@ class TradingBot:
     def _trade_mode(self):
         return "dry_run"
 
+    def _cancel_pending_buy_order(self, reason: str) -> None:
+        pending = dict(self.pending_buy_order or {})
+        uuid = pending.get("uuid")
+        if uuid:
+            try:
+                result = self.api.cancel_order(uuid)
+                self.logger.info(f"미체결 매수 주문 취소({reason}): uuid={uuid}, result={result}")
+            except Exception as e:
+                self.logger.warning(f"미체결 매수 주문 취소 실패({reason}): uuid={uuid}, err={e}")
+        self._clear_pending_buy_order()
+
     def _append_trade_log(self, side: str, price: float, volume: float, profit_rate: float = 0.0, profit_amount: float = 0.0, reason: str = ""):
         try:
             ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
