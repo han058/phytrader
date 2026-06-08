@@ -365,6 +365,14 @@ def top_risers(limit: int) -> List[str]:
     return [t for _, t in scored[:limit]]
 
 
+def _candle_value_series(df: pd.DataFrame) -> pd.Series:
+    if "trade_value" in df.columns:
+        return df["trade_value"].astype(float)
+    if "value" in df.columns:
+        return df["value"].astype(float)
+    return df["close"].astype(float) * df["volume"].astype(float)
+
+
 def _normalize_kst_naive_time(ts: Any) -> Optional[pd.Timestamp]:
     try:
         stamp = pd.Timestamp(ts)
