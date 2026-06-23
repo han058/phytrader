@@ -260,7 +260,7 @@ def _drop_incomplete_last_candle(df: pd.DataFrame, minutes: int = 5) -> pd.DataF
     return df
 
 
-def fetch_ohlcv(ticker: str, count: int = MAX_OHLCV_COUNT) -> Optional[pd.DataFrame]:
+def fetch_ohlcv(ticker: str, count: int = DEFAULT_OHLCV_COUNT) -> Optional[pd.DataFrame]:
     """
     5분봉 OHLCV 데이터를 가져옴. count > 200이면 페이지네이션으로 여러 번 요청.
     Rate limit: 전역 1초 10건(프로세스 간 공유 limiter)
