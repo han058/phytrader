@@ -365,6 +365,43 @@ def top_risers(limit: int) -> List[str]:
     return [t for _, t in scored[:limit]]
 
 
+def _current_krw_tick_size(price: float) -> float:
+    """2025-07-31 이후 Upbit KRW 마켓 호가 단위."""
+    if price >= 2_000_000:
+        return 1000.0
+    if price >= 1_000_000:
+        return 1000.0
+    if price >= 500_000:
+        return 500.0
+    if price >= 100_000:
+        return 100.0
+    if price >= 50_000:
+        return 50.0
+    if price >= 10_000:
+        return 10.0
+    if price >= 5_000:
+        return 5.0
+    if price >= 1_000:
+        return 1.0
+    if price >= 100:
+        return 1.0
+    if price >= 10:
+        return 0.1
+    if price >= 1:
+        return 0.01
+    if price >= 0.1:
+        return 0.001
+    if price >= 0.01:
+        return 0.0001
+    if price >= 0.001:
+        return 0.00001
+    if price >= 0.0001:
+        return 0.000001
+    if price >= 0.00001:
+        return 0.0000001
+    return 0.00000001
+
+
 def _candle_value_series(df: pd.DataFrame) -> pd.Series:
     if "trade_value" in df.columns:
         return df["trade_value"].astype(float)
