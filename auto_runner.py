@@ -104,6 +104,9 @@ def _sum_realized_profit_krw_on_date(target_date) -> float:
                 side = parts[2]
                 if side not in ("SELL", "PARTIAL_SELL"):
                     continue
+                reason = ",".join(parts[7:]) if len(parts) > 7 else ""
+                if _is_non_live_trade_reason(reason):
+                    continue
                 try:
                     total += float(parts[6])
                 except Exception:

@@ -35,6 +35,11 @@ class UpbitAPI:
         return False
 
     def _retry_call(self, func, *args, max_retries=3, **kwargs):
+        """Retry read/idempotent API calls only.
+
+        Order placement methods deliberately bypass this helper because a lost
+        response does not prove the exchange rejected the order.
+        """
         func_name = getattr(func, '__name__', str(func))
         for attempt in range(max_retries):
             # 첫 시도는 호출자에서 이미 슬롯을 확보했으므로,
@@ -120,4 +125,21 @@ class UpbitAPI:
             return self._retry_call(self.upbit.get_order, uuid)
         except Exception as e:
             self.logger.error(f"주문 조회 실패: {e}")
+            return None
+
+    def get_orders(self, ticker: str, state: str = "wait") -> Optional[list]:
+        """Return recent orders for reconciliation after an ambiguous response."""
+        self._rate_limit("get_orders")
+        try:
+            orders = self._retry_call(self.upbit.get_order, ticker, state=state)
+            if orders is None:
+                return None
+            if isinstance(orders, dict):
+                return [orders]
+            if isinstance(orders, list):
+                return orders
+            self.logger.error(f"잘못된 주문 목록 타입: {type(orders)}")
+            return None
+        except Exception as e:
+            self.logger.error(f"주문 목록 조회 실패({ticker}, state={state}): {e}")
             return None

@@ -128,24 +128,32 @@ def _coerce_kst_timestamp(stamp: Optional[Any] = None) -> pd.Timestamp:
     return ts
 
 
-def _load_market_info(force: bool = False):
+def _load_market_info(force: bool = False) -> bool:
     """업비트 마켓 정보 로드 (한글명, 유의 종목)"""
-    global _korean_names, _warning_tickers, _market_info_loaded_at
+    global _korean_names, _warning_tickers, _market_info_loaded_at, _market_info_last_error
     now = time.time()
     if (
         not force
         and _korean_names
         and now - float(_market_info_loaded_at or 0.0) < MARKET_INFO_CACHE_TTL_SEC
     ):
-        return
+        return True
     try:
         _respect_rate_limit()
         res = requests.get("https://api.upbit.com/v1/market/all?isDetails=true", timeout=5)
+        res.raise_for_status()
+        payload = res.json()
+        if not isinstance(payload, list) or not payload:
+            raise ValueError("invalid_or_empty_market_payload")
         names: Dict[str, str] = {}
         warnings = set()
-        for m in res.json():
-            ticker = m["market"]
-            names[ticker] = m["korean_name"]
+        for m in payload:
+            if not isinstance(m, dict):
+                raise ValueError("invalid_market_row")
+            ticker = str(m.get("market") or "")
+            if not ticker:
+                raise ValueError("market_code_missing")
+            names[ticker] = str(m.get("korean_name") or ticker)
 
             # 유의 종목 (warning=true)
             event = m.get("market_event", {})
@@ -154,8 +162,11 @@ def _load_market_info(force: bool = False):
         _korean_names = names
         _warning_tickers = warnings
         _market_info_loaded_at = now
-    except Exception:
-        pass
+        _market_info_last_error = ""
+        return True
+    except Exception as exc:
+        _market_info_last_error = f"{type(exc).__name__}:{exc}"
+        return False
 
 
 def get_korean_name(ticker: str) -> str:
@@ -164,10 +175,27 @@ def get_korean_name(ticker: str) -> str:
     return _korean_names.get(ticker, ticker)
 
 
-def is_warning_ticker(ticker: str) -> bool:
-    """유의종목 여부 확인 (거래지원 종료 등)"""
-    _load_market_info()
-    return ticker in _warning_tickers
+def get_warning_ticker_status(ticker: str, *, force: bool = False) -> Tuple[bool, bool, str]:
+    """Return ``(is_warning, check_ready, reason)`` for a production buy gate."""
+    loaded = _load_market_info(force=force)
+    if not loaded:
+        return False, False, _market_info_last_error or "market_info_unavailable"
+    if ticker in _warning_tickers:
+        return True, True, "warning_ticker"
+    return False, True, "warning_check_ok"
+
+
+def is_warning_ticker(ticker: str, *, force: bool = False, fail_closed: bool = True) -> bool:
+    """유의종목 여부 확인.
+
+    Production callers fail closed when the detailed market list cannot be
+    verified. Order paths should also pass ``force=True`` to avoid a stale
+    warning cache at the last mile.
+    """
+    warning, ready, _ = get_warning_ticker_status(ticker, force=force)
+    if not ready:
+        return bool(fail_closed)
+    return warning
 
 
 def _respect_rate_limit():

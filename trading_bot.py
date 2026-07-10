@@ -40,19 +40,161 @@ class TradingBot:
     def _trade_mode(self):
         return "dry_run"
 
-    def _cancel_pending_buy_order(self, reason: str) -> None:
+    def _cancel_pending_buy_order(self, reason: str) -> bool:
         pending = dict(self.pending_buy_order or {})
         uuid = pending.get("uuid")
-        if uuid:
-            try:
-                result = self.api.cancel_order(uuid)
-                self.logger.info(f"미체결 매수 주문 취소({reason}): uuid={uuid}, result={result}")
-            except Exception as e:
-                self.logger.warning(f"미체결 매수 주문 취소 실패({reason}): uuid={uuid}, err={e}")
-        self._clear_pending_buy_order()
+        if not uuid:
+            self.logger.critical(f"미체결 매수 주문 UUID 없음 → 취소 확인 불가({reason})")
+            return False
+        try:
+            result = self.api.cancel_order(uuid)
+            self.logger.info(f"미체결 매수 주문 취소({reason}): uuid={uuid}, result={result}")
+            if not result:
+                return False
+            state = str(result.get("state") or "")
+            executed_volume = float(result.get("executed_volume", 0) or 0)
+            if state == "cancel" and executed_volume <= 0:
+                self._clear_pending_buy_order()
+                return True
+            self.logger.critical(
+                f"매수 주문 취소가 미체결로 확정되지 않음: uuid={uuid}, "
+                f"state={state}, executed={executed_volume:.8f}"
+            )
+            return False
+        except Exception as e:
+            self.logger.warning(f"미체결 매수 주문 취소 실패({reason}): uuid={uuid}, err={e}")
+            return False
+
+    @staticmethod
+    def _order_float_matches(actual: Any, expected: Optional[float], tolerance: float = 0.000001) -> bool:
+        if expected is None:
+            return True
+        try:
+            actual_f = float(actual or 0.0)
+            expected_f = float(expected)
+        except Exception:
+            return False
+        if expected_f == 0:
+            return actual_f == 0
+        return abs(actual_f - expected_f) <= abs(expected_f) * tolerance
+
+    def _find_recent_matching_order(
+        self,
+        *,
+        side: str,
+        ord_type: str,
+        price: Optional[float] = None,
+        volume: Optional[float] = None,
+        max_age_sec: int = 180,
+        created_after_ts: Optional[float] = None,
+    ) -> Optional[dict]:
+        """Recover an order whose placement response may have been lost."""
+        cutoff = time.time() - max(1, int(max_age_sec))
+        if created_after_ts is not None:
+            cutoff = max(cutoff, float(created_after_ts))
+        for state in ("wait", "done", "cancel"):
+            orders = self.api.get_orders(self.ticker, state=state)
+            for order in orders or []:
+                if str(order.get("side") or "") != side:
+                    continue
+                if str(order.get("ord_type") or "") != ord_type:
+                    continue
+                created_raw = str(order.get("created_at") or "")
+                try:
+                    created_ts = datetime.fromisoformat(created_raw.replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    continue
+                if created_ts < cutoff:
+                    continue
+                if not self._order_float_matches(order.get("price"), price):
+                    continue
+                if not self._order_float_matches(order.get("volume"), volume):
+                    continue
+                self.logger.critical(
+                    f"주문 응답 유실 후보 복구: uuid={order.get('uuid')}, "
+                    f"side={side}, ord_type={ord_type}, state={state}"
+                )
+                return order
+        return None
+
+    def _submit_market_buy_once(self, amount: float) -> Optional[dict]:
+        # The earlier strategy preflight can precede several data/balance calls.
+        # Re-check here so the warning flag and live switch are fresh at submit time.
+        if not self._production_buy_preflight():
+            return None
+        submitted_at = time.time()
+        order = self.api.buy_market_order(self.ticker, amount)
+        if order:
+            return order
+        time.sleep(1)
+        order = self._find_recent_matching_order(
+            side="bid",
+            ord_type="price",
+            price=amount,
+            created_after_ts=submitted_at - 5,
+        )
+        if order:
+            return order
+        self.abort_buy = True
+        self.logger.critical("시장가 매수 결과 불명확 → 동일 봇의 재주문 차단")
+        return None
+
+    def _submit_limit_buy_once(self, price: float, volume: float) -> Optional[dict]:
+        if not self._production_buy_preflight():
+            return None
+        submitted_at = time.time()
+        order = self.api.buy_limit_order(self.ticker, price, volume)
+        if order:
+            return order
+        time.sleep(1)
+        order = self._find_recent_matching_order(
+            side="bid",
+            ord_type="limit",
+            price=price,
+            volume=volume,
+            created_after_ts=submitted_at - 5,
+        )
+        if order:
+            return order
+        self.abort_buy = True
+        self.logger.critical("지정가 매수 결과 불명확 → 동일 봇의 재주문 차단")
+        return None
+
+    def _submit_market_sell_once(self, volume: float) -> Optional[dict]:
+        submitted_at = time.time()
+        order = self.api.sell_market_order(self.ticker, volume)
+        if order:
+            return order
+        time.sleep(1)
+        order = self._find_recent_matching_order(
+            side="ask",
+            ord_type="market",
+            volume=volume,
+            created_after_ts=submitted_at - 5,
+        )
+        if order:
+            return order
+        self.logger.critical("시장가 매도 결과 불명확 → 주문 재전송 대신 다음 잔고 리컨실 대기")
+        return None
+
+    def _submit_limit_sell_once(self, price: float, volume: float) -> Optional[dict]:
+        submitted_at = time.time()
+        order = self.api.sell_limit_order(self.ticker, volume, price)
+        if order:
+            return order
+        time.sleep(1)
+        return self._find_recent_matching_order(
+            side="ask",
+            ord_type="limit",
+            price=price,
+            volume=volume,
+            created_after_ts=submitted_at - 5,
+        )
 
     def _append_trade_log(self, side: str, price: float, volume: float, profit_rate: float = 0.0, profit_amount: float = 0.0, reason: str = ""):
         try:
+            if "mode=" not in reason:
+                reason = f"{reason},mode={self._trade_mode()}" if reason else f"mode={self._trade_mode()}"
             ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             line = f"{ts},{self.ticker},{side},{price:.8f},{volume:.8f},{profit_rate:.4f},{profit_amount:.0f},{reason}\n"
             with self.trade_log_path.open("a", encoding="utf-8") as f:
@@ -99,6 +241,7 @@ class TradingBot:
             "signal_policy_reason": None,
             "signal_entry_guard": None,
             "dynamic_stop_loss_pct": None,
+            "entry_type": None,
         }
         if not self.trade_log_path.exists():
             return state
@@ -112,6 +255,9 @@ class TradingBot:
                         continue
                     if row[1] != self.ticker:
                         continue
+                    reason = ",".join(row[7:]).strip() if len(row) > 7 else ""
+                    if is_non_live_trade_reason(reason):
+                        continue
                     side = row[2].strip().upper()
                     if side == "SELL":
                         open_cycle_rows = []
@@ -119,7 +265,6 @@ class TradingBot:
                     ts_raw = row[0].strip()
                     price_raw = row[3].strip()
                     vol_raw = row[4].strip()
-                    reason = ",".join(row[7:]).strip() if len(row) > 7 else ""
                     try:
                         ts = datetime.strptime(ts_raw, "%Y-%m-%d %H:%M:%S")
                     except Exception:
@@ -163,6 +308,8 @@ class TradingBot:
                     state["dynamic_stop_loss_pct"] = float(sl_token.strip())
                 except Exception:
                     pass
+            if "entry_type=" in reason:
+                state["entry_type"] = reason.split("entry_type=", 1)[1].split(",", 1)[0].strip()
 
         partial_rows = [r for r in position_cycle_rows if r["side"] == "PARTIAL_SELL"]
         if partial_rows:

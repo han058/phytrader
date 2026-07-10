@@ -1,0 +1,126 @@
+from datetime import datetime, timedelta
+from pathlib import Path
+import tempfile
+import unittest
+
+from trading_bot import TradingBot
+from upbit_api import UpbitAPI
+from runtime_safety import (
+    get_trading_switch_status, get_trading_day_realized_profit_status,
+    trade_log_path_for_mode, is_non_live_trade_reason,
+    REAL_TRADE_RESULTS_LOG, DRY_RUN_TRADE_RESULTS_LOG,
+)
+
+
+class _SilentLogger:
+    def __getattr__(self, _name):
+        return lambda *_args, **_kwargs: None
+
+
+class RuntimeSafetyTests(unittest.TestCase):
+
+
+    def test_trading_switch_is_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "switch.txt"
+            self.assertEqual(get_trading_switch_status(path), (False, "switch_missing"))
+            path.write_text("invalid", encoding="utf-8")
+            enabled, reason = get_trading_switch_status(path)
+            self.assertFalse(enabled)
+            self.assertTrue(reason.startswith("switch_invalid:"))
+            path.write_text("on", encoding="utf-8")
+            self.assertEqual(get_trading_switch_status(path), (True, "switch_on"))
+
+    def test_daily_realized_profit_uses_live_rows_in_kst_trading_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trades.log"
+            path.write_text(
+                "2026-07-10 08:59:59,KRW-A,SELL,100,1,-1,-10000,sl,mode=live\n"
+                "2026-07-10 09:10:00,KRW-A,SELL,100,1,-4,-40000,sl,mode=live\n"
+                "2026-07-10 09:20:00,KRW-B,SELL,100,1,-9,-90000,sl,mode=shadow\n",
+                encoding="utf-8",
+            )
+            now = datetime.fromisoformat("2026-07-10T10:00:00+09:00")
+            realized, ready, reason = get_trading_day_realized_profit_status(path=path, now=now)
+            self.assertTrue(ready, reason)
+            self.assertEqual(realized, -40_000.0)
+
+    def test_submit_wrapper_rechecks_preflight_before_order(self):
+        calls = {"count": 0}
+
+        class _FakeApi:
+            def buy_market_order(self, _ticker, _amount):
+                calls["count"] += 1
+                return {"uuid": "must-not-submit"}
+
+        bot = TradingBot.__new__(TradingBot)
+        bot.ticker = "KRW-TEST"
+        bot.api = _FakeApi()
+        bot._production_buy_preflight = lambda: False
+        self.assertIsNone(bot._submit_market_buy_once(10_000))
+        self.assertEqual(calls["count"], 0)
+
+    def test_recent_order_recovery_matches_exact_side_and_shape(self):
+        order = {
+            "uuid": "test-uuid",
+            "side": "bid",
+            "ord_type": "price",
+            "price": "10000",
+            "volume": None,
+            "created_at": datetime.now().astimezone().isoformat(),
+        }
+
+        class _FakeApi:
+            def get_orders(self, _ticker, state="wait"):
+                return [order] if state == "done" else []
+
+        bot = TradingBot.__new__(TradingBot)
+        bot.ticker = "KRW-TEST"
+        bot.api = _FakeApi()
+        bot.logger = _SilentLogger()
+        found = bot._find_recent_matching_order(side="bid", ord_type="price", price=10_000)
+        self.assertEqual(found, order)
+
+    def test_order_recovery_rejects_order_created_before_submission(self):
+        order = {
+            "uuid": "old-uuid",
+            "side": "bid",
+            "ord_type": "price",
+            "price": "10000",
+            "volume": None,
+            "created_at": (datetime.now().astimezone() - timedelta(seconds=30)).isoformat(),
+        }
+
+        class _FakeApi:
+            def get_orders(self, _ticker, state="wait"):
+                return [order] if state == "done" else []
+
+        bot = TradingBot.__new__(TradingBot)
+        bot.ticker = "KRW-TEST"
+        bot.api = _FakeApi()
+        bot.logger = _SilentLogger()
+        found = bot._find_recent_matching_order(
+            side="bid",
+            ord_type="price",
+            price=10_000,
+            created_after_ts=datetime.now().timestamp() - 5,
+        )
+        self.assertIsNone(found)
+
+    def test_pending_buy_is_not_forgotten_when_cancel_is_unconfirmed(self):
+        class _FakeApi:
+            def cancel_order(self, _uuid):
+                return None
+
+        bot = TradingBot.__new__(TradingBot)
+        bot.pending_buy_order = {"uuid": "pending-uuid", "order_type": "limit"}
+        bot.api = _FakeApi()
+        bot.logger = _SilentLogger()
+        self.assertFalse(bot._cancel_pending_buy_order("test"))
+        self.assertIsNotNone(bot.pending_buy_order)
+
+    def test_non_live_trade_rows_are_detected(self):
+        self.assertFalse(is_non_live_trade_reason("tp,mode=live"))
+        self.assertTrue(is_non_live_trade_reason("sl,mode=shadow"))
+        self.assertTrue(is_non_live_trade_reason("tp,mode=dry_run"))
+        self.assertTrue(is_non_live_trade_reason("SIM-policy-SL"))
