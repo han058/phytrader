@@ -65,6 +65,29 @@ def _optional_float(value: Any) -> Optional[float]:
         return None
 
 
+def _compact_reason_counts(
+    reasons: Optional[Dict[str, Any]],
+    *,
+    limit: int = 2,
+    exclude: Optional[set] = None,
+) -> str:
+    excluded = set(exclude or ())
+    rows = []
+    for reason, raw_count in (reasons or {}).items():
+        if reason in excluded:
+            continue
+        try:
+            count = int(raw_count or 0)
+        except (TypeError, ValueError):
+            continue
+        if count > 0:
+            rows.append((count, str(reason)))
+    rows.sort(key=lambda item: (-item[0], item[1]))
+    if not rows:
+        return "없음"
+    return ",".join(f"{reason}:{count}" for count, reason in rows[: max(1, int(limit))])
+
+
 def _trading_day_kst() -> str:
     """현재 거래일(09:00 KST ~ 다음날 08:59:59 KST 기준) ISO 날짜 문자열."""
     if ZoneInfo is not None:
