@@ -66,8 +66,10 @@ def get_trading_day_realized_profit_status(
     *,
     path: Optional[Path] = None,
     now: Optional[datetime] = None,
+    excluded_tickers: Optional[set[str]] = None,
 ) -> Tuple[float, bool, str]:
     """Return current 09:00-KST trading-day realized PnL and read status."""
+    excluded = set(excluded_tickers or ())
     log_path = Path(path) if path is not None else REAL_TRADE_RESULTS_LOG
     if not log_path.exists():
         return 0.0, True, "trade_log_missing_empty"
@@ -90,6 +92,7 @@ def get_trading_day_realized_profit_status(
                 raw_parts = line.split(",", 8)
                 if len(raw_parts) >= 9 and raw_parts[1].isdigit():
                     ts_raw = raw_parts[0] + "," + raw_parts[1]
+                    ticker = raw_parts[2].strip()
                     side = raw_parts[3].strip().upper()
                     profit_raw = raw_parts[7]
                     reason = raw_parts[8]
@@ -98,9 +101,12 @@ def get_trading_day_realized_profit_status(
                     if len(parts) < 8:
                         continue
                     ts_raw = parts[0]
+                    ticker = parts[1].strip()
                     side = parts[2].strip().upper()
                     profit_raw = parts[6]
                     reason = parts[7]
+                if ticker in excluded:
+                    continue
                 if side not in {"SELL", "PARTIAL_SELL"} or is_non_live_trade_reason(reason):
                     continue
                 try:
