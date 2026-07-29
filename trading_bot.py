@@ -46,16 +46,36 @@ class TradingBot:
         if not uuid:
             self.logger.critical(f"미체결 매수 주문 UUID 없음 → 취소 확인 불가({reason})")
             return False
+
+        def is_confirmed_unfilled_cancel(order: Any) -> bool:
+            if not isinstance(order, dict) or str(order.get("state") or "") != "cancel":
+                return False
+            return (
+                float(order.get("executed_volume", 0) or 0) <= 0
+                and int(order.get("trades_count", 0) or 0) <= 0
+                and float(order.get("executed_funds", 0) or 0) <= 0
+                and float(order.get("paid_fee", 0) or 0) <= 0
+            )
+
         try:
             result = self.api.cancel_order(uuid)
             self.logger.info(f"미체결 매수 주문 취소({reason}): uuid={uuid}, result={result}")
-            if not result:
-                return False
-            state = str(result.get("state") or "")
-            executed_volume = float(result.get("executed_volume", 0) or 0)
-            if state == "cancel" and executed_volume <= 0:
+            if is_confirmed_unfilled_cancel(result):
                 self._clear_pending_buy_order()
                 return True
+
+            # Upbit returns a canceled_order error when cancellation already
+            # completed. Reconcile by UUID instead of retrying cancel forever.
+            order_status = self.api.get_order(uuid)
+            if is_confirmed_unfilled_cancel(order_status):
+                self.logger.info(f"이미 취소된 미체결 매수 주문 확인: uuid={uuid}")
+                self._clear_pending_buy_order()
+                return True
+
+            state = str((order_status or result or {}).get("state") or "")
+            executed_volume = float(
+                (order_status or result or {}).get("executed_volume", 0) or 0
+            )
             self.logger.critical(
                 f"매수 주문 취소가 미체결로 확정되지 않음: uuid={uuid}, "
                 f"state={state}, executed={executed_volume:.8f}"

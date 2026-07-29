@@ -119,6 +119,63 @@ class RuntimeSafetyTests(unittest.TestCase):
         self.assertFalse(bot._cancel_pending_buy_order("test"))
         self.assertIsNotNone(bot.pending_buy_order)
 
+    def test_pending_buy_already_cancelled_is_reconciled_without_repeat(self):
+        class _FakeApi:
+            def __init__(self):
+                self.cancel_calls = 0
+                self.get_calls = 0
+
+            def cancel_order(self, _uuid):
+                self.cancel_calls += 1
+                return {
+                    "error": {
+                        "name": "canceled_order",
+                        "message": "이미 취소된 주문입니다.",
+                    }
+                }
+
+            def get_order(self, _uuid):
+                self.get_calls += 1
+                return {
+                    "state": "cancel",
+                    "executed_volume": "0",
+                    "trades_count": 0,
+                    "executed_funds": "0",
+                    "paid_fee": "0",
+                }
+
+        bot = TradingBot.__new__(TradingBot)
+        bot.pending_buy_order = {"uuid": "pending-uuid", "order_type": "limit"}
+        bot.api = _FakeApi()
+        bot.logger = _SilentLogger()
+
+        self.assertTrue(bot._cancel_pending_buy_order("test"))
+        self.assertIsNone(bot.pending_buy_order)
+        self.assertEqual(bot.api.cancel_calls, 1)
+        self.assertEqual(bot.api.get_calls, 1)
+
+    def test_pending_buy_cancel_reconcile_preserves_partial_fill(self):
+        class _FakeApi:
+            def cancel_order(self, _uuid):
+                return {"error": {"name": "canceled_order"}}
+
+            def get_order(self, _uuid):
+                return {
+                    "state": "cancel",
+                    "executed_volume": "1.5",
+                    "trades_count": 1,
+                    "executed_funds": "150",
+                    "paid_fee": "0.075",
+                }
+
+        bot = TradingBot.__new__(TradingBot)
+        bot.pending_buy_order = {"uuid": "pending-uuid", "order_type": "limit"}
+        bot.api = _FakeApi()
+        bot.logger = _SilentLogger()
+
+        self.assertFalse(bot._cancel_pending_buy_order("test"))
+        self.assertIsNotNone(bot.pending_buy_order)
+
     def test_non_live_trade_rows_are_detected(self):
         self.assertFalse(is_non_live_trade_reason("tp,mode=live"))
         self.assertTrue(is_non_live_trade_reason("sl,mode=shadow"))
