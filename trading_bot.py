@@ -261,6 +261,8 @@ class TradingBot:
             "signal_policy_reason": None,
             "signal_entry_guard": None,
             "dynamic_stop_loss_pct": None,
+            "dynamic_target_profit_pct": None,
+            "pivot_low": None,
             "entry_type": None,
         }
         if not self.trade_log_path.exists():
@@ -326,6 +328,18 @@ class TradingBot:
                 try:
                     sl_token = reason.split("sl=", 1)[1].split("%", 1)[0]
                     state["dynamic_stop_loss_pct"] = float(sl_token.strip())
+                except Exception:
+                    pass
+            if "tp=" in reason:
+                try:
+                    tp_token = reason.split("tp=", 1)[1].split("%", 1)[0]
+                    state["dynamic_target_profit_pct"] = float(tp_token.strip())
+                except Exception:
+                    pass
+            if "struct_stop=" in reason:
+                try:
+                    stop_token = reason.split("struct_stop=", 1)[1].split(",", 1)[0]
+                    state["pivot_low"] = float(stop_token.strip())
                 except Exception:
                     pass
             if "entry_type=" in reason:
