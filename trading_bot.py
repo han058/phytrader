@@ -40,6 +40,38 @@ class TradingBot:
     def _trade_mode(self):
         return "dry_run"
 
+    def _estimate_market_buy_vwap(self, order_amount_krw: float) -> Optional[float]:
+        """Estimate the executable market-buy VWAP from the current ask book."""
+        try:
+            orderbook = self.api.get_orderbook(self.ticker)
+        except Exception as exc:
+            self.logger.warning(f"호가창 예상 체결가 조회 실패: {exc}")
+            return None
+        units = (orderbook or {}).get("orderbook_units") or []
+        remaining = float(order_amount_krw or 0.0)
+        if remaining <= 0.0 or not units:
+            return None
+        acquired_volume = 0.0
+        spent = 0.0
+        for unit in units:
+            try:
+                ask_price = float(unit.get("ask_price") or 0.0)
+                ask_size = float(unit.get("ask_size") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if ask_price <= 0.0 or ask_size <= 0.0:
+                continue
+            available_krw = ask_price * ask_size
+            consume_krw = min(remaining, available_krw)
+            acquired_volume += consume_krw / ask_price
+            spent += consume_krw
+            remaining -= consume_krw
+            if remaining <= 1.0:
+                break
+        if remaining > 1.0 or acquired_volume <= 0.0:
+            return None
+        return spent / acquired_volume
+
     def _cancel_pending_buy_order(self, reason: str) -> bool:
         pending = dict(self.pending_buy_order or {})
         uuid = pending.get("uuid")
@@ -264,6 +296,7 @@ class TradingBot:
             "dynamic_target_profit_pct": None,
             "pivot_low": None,
             "entry_type": None,
+            "signal_reference_close": None,
         }
         if not self.trade_log_path.exists():
             return state
@@ -344,6 +377,12 @@ class TradingBot:
                     pass
             if "entry_type=" in reason:
                 state["entry_type"] = reason.split("entry_type=", 1)[1].split(",", 1)[0].strip()
+            if "signal_close=" in reason:
+                try:
+                    signal_token = reason.split("signal_close=", 1)[1].split(",", 1)[0]
+                    state["signal_reference_close"] = float(signal_token.strip())
+                except Exception:
+                    pass
 
         partial_rows = [r for r in position_cycle_rows if r["side"] == "PARTIAL_SELL"]
         if partial_rows:
