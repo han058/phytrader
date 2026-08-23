@@ -72,6 +72,43 @@ class TradingBot:
             return None
         return spent / acquired_volume
 
+    def _estimate_market_sell_vwap(
+        self,
+        sell_volume: float,
+        *,
+        orderbook: Optional[Dict[str, Any]] = None,
+    ) -> Optional[float]:
+        """Estimate the executable market-sell VWAP from the current bid book."""
+        if orderbook is None:
+            try:
+                orderbook = self.api.get_orderbook(self.ticker)
+            except Exception as exc:
+                self.logger.warning(f"호가창 예상 매도 체결가 조회 실패: {exc}")
+                return None
+        units = (orderbook or {}).get("orderbook_units") or []
+        remaining = float(sell_volume or 0.0)
+        if remaining <= 0.0 or not units:
+            return None
+        sold_volume = 0.0
+        proceeds = 0.0
+        for unit in units:
+            try:
+                bid_price = float(unit.get("bid_price") or 0.0)
+                bid_size = float(unit.get("bid_size") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if bid_price <= 0.0 or bid_size <= 0.0:
+                continue
+            consume_volume = min(remaining, bid_size)
+            sold_volume += consume_volume
+            proceeds += bid_price * consume_volume
+            remaining -= consume_volume
+            if remaining <= 1e-12:
+                break
+        if remaining > 1e-12 or sold_volume <= 0.0:
+            return None
+        return proceeds / sold_volume
+
     def _cancel_pending_buy_order(self, reason: str) -> bool:
         pending = dict(self.pending_buy_order or {})
         uuid = pending.get("uuid")
