@@ -65,6 +65,54 @@ def _optional_float(value: Any) -> Optional[float]:
         return None
 
 
+class _BackgroundFullScan:
+    """Keep the slow full-market scan from blocking minute-close strategies."""
+
+    def __init__(
+        self,
+        executor: ThreadPoolExecutor,
+        scan_callable: Callable[..., Tuple[List[Tuple[str, str, str, float]], Dict[str, Any]]],
+    ) -> None:
+        self._executor = executor
+        self._scan_callable = scan_callable
+        self._future: Optional[Future] = None
+        self._scan_clock: Optional[datetime] = None
+        self._scan_bucket: Optional[datetime] = None
+
+    @property
+    def pending(self) -> bool:
+        return self._future is not None
+
+    def submit(self, scan_clock: datetime, **kwargs: Any) -> bool:
+        if self._future is not None:
+            return False
+        self._scan_clock = scan_clock
+        self._scan_bucket = scan_clock.replace(second=0, microsecond=0)
+        self._future = self._executor.submit(self._scan_callable, **kwargs)
+        return True
+
+    def take_ready(
+        self,
+    ) -> Optional[
+        Tuple[
+            datetime,
+            datetime,
+            Tuple[List[Tuple[str, str, str, float]], Dict[str, Any]],
+        ]
+    ]:
+        future = self._future
+        if future is None or not future.done():
+            return None
+        scan_clock = self._scan_clock
+        scan_bucket = self._scan_bucket
+        self._future = None
+        self._scan_clock = None
+        self._scan_bucket = None
+        if scan_clock is None or scan_bucket is None:
+            raise RuntimeError("background full scan metadata missing")
+        return scan_bucket, scan_clock, future.result()
+
+
 def _compact_reason_counts(
     reasons: Optional[Dict[str, Any]],
     *,
