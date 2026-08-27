@@ -113,6 +113,18 @@ class _BackgroundFullScan:
         return scan_bucket, scan_clock, future.result()
 
 
+def _stream_delivery_changed(
+    before: Dict[str, Any],
+    after: Dict[str, Any],
+) -> bool:
+    return bool(
+        not bool(before.get("connected"))
+        or not bool(after.get("connected"))
+        or int(after.get("generation") or 0) != int(before.get("generation") or 0)
+        or int(after.get("reconnects") or 0) != int(before.get("reconnects") or 0)
+    )
+
+
 def _compact_reason_counts(
     reasons: Optional[Dict[str, Any]],
     *,

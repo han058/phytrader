@@ -40,8 +40,11 @@ class TradingBot:
     def _trade_mode(self):
         return "dry_run"
 
-    def _estimate_market_buy_vwap(self, order_amount_krw: float) -> Optional[float]:
-        """Estimate the executable market-buy VWAP from the current ask book."""
+    def _estimate_market_buy_execution(
+        self,
+        order_amount_krw: float,
+    ) -> Optional[Dict[str, float]]:
+        """Snapshot the executable ask path for the complete planned order."""
         try:
             orderbook = self.api.get_orderbook(self.ticker)
         except Exception as exc:
@@ -53,6 +56,14 @@ class TradingBot:
             return None
         acquired_volume = 0.0
         spent = 0.0
+        best_ask = 0.0
+        best_bid = 0.0
+        worst_ask = 0.0
+        try:
+            best_ask = float(units[0].get("ask_price") or 0.0)
+            best_bid = float(units[0].get("bid_price") or 0.0)
+        except (TypeError, ValueError):
+            return None
         for unit in units:
             try:
                 ask_price = float(unit.get("ask_price") or 0.0)
@@ -65,12 +76,33 @@ class TradingBot:
             consume_krw = min(remaining, available_krw)
             acquired_volume += consume_krw / ask_price
             spent += consume_krw
+            worst_ask = max(worst_ask, ask_price)
             remaining -= consume_krw
             if remaining <= 1.0:
                 break
-        if remaining > 1.0 or acquired_volume <= 0.0:
+        if (
+            remaining > 1.0
+            or acquired_volume <= 0.0
+            or best_ask <= 0.0
+            or (best_bid > 0.0 and best_ask < best_bid)
+        ):
             return None
-        return spent / acquired_volume
+        return {
+            "vwap": spent / acquired_volume,
+            "best_ask": best_ask,
+            "best_bid": best_bid,
+            "worst_ask": worst_ask,
+            "spread_pct": (
+                (best_ask / best_bid - 1.0) * 100.0
+                if best_bid > 0.0
+                else float("inf")
+            ),
+        }
+
+    def _estimate_market_buy_vwap(self, order_amount_krw: float) -> Optional[float]:
+        """Estimate the executable market-buy VWAP from the current ask book."""
+        execution = self._estimate_market_buy_execution(order_amount_krw)
+        return float(execution["vwap"]) if execution is not None else None
 
     def _estimate_market_sell_vwap(
         self,
@@ -115,9 +147,19 @@ class TradingBot:
         if not uuid:
             self.logger.critical(f"미체결 매수 주문 UUID 없음 → 취소 확인 불가({reason})")
             return False
+        if str(pending.get("terminal_state") or "") in {"cancel", "done"}:
+            self.logger.info(
+                f"이미 종료된 부분체결 매수 주문 → 재취소 생략: uuid={uuid}"
+            )
+            return False
 
         def is_confirmed_unfilled_cancel(order: Any) -> bool:
             if not isinstance(order, dict) or str(order.get("state") or "") != "cancel":
+                return False
+            # A sparse cancel response cannot prove that no partial execution
+            # occurred. Keep tracking the order instead of risking a duplicate buy.
+            required_fields = {"executed_volume", "trades_count", "paid_fee"}
+            if not required_fields.issubset(order):
                 return False
             return (
                 float(order.get("executed_volume", 0) or 0) <= 0
@@ -141,10 +183,22 @@ class TradingBot:
                 self._clear_pending_buy_order()
                 return True
 
-            state = str((order_status or result or {}).get("state") or "")
-            executed_volume = float(
-                (order_status or result or {}).get("executed_volume", 0) or 0
+            status_order = order_status if isinstance(order_status, dict) else {}
+            result_order = result if isinstance(result, dict) else {}
+            terminal_order = (
+                status_order if status_order.get("state") else result_order
             )
+            state = str(terminal_order.get("state") or "")
+            executed_volume = float(terminal_order.get("executed_volume", 0) or 0)
+            has_execution = self._order_has_execution(terminal_order)
+            if state in {"cancel", "done"} and has_execution:
+                if self.pending_buy_order is not None:
+                    self.pending_buy_order["terminal_state"] = state
+                self.logger.info(
+                    f"부분체결 매수 주문 종료 확인: uuid={uuid}, "
+                    f"state={state}, executed={executed_volume:.8f}; 잔고 반영 대기"
+                )
+                return False
             self.logger.critical(
                 f"매수 주문 취소가 미체결로 확정되지 않음: uuid={uuid}, "
                 f"state={state}, executed={executed_volume:.8f}"
@@ -213,8 +267,10 @@ class TradingBot:
             return None
         submitted_at = time.time()
         order = self.api.buy_market_order(self.ticker, amount)
-        if order:
+        if isinstance(order, dict) and order.get("uuid"):
             return order
+        if order:
+            self.logger.critical(f"시장가 매수 응답에 UUID 없음: {order}")
         time.sleep(1)
         order = self._find_recent_matching_order(
             side="bid",
@@ -222,7 +278,7 @@ class TradingBot:
             price=amount,
             created_after_ts=submitted_at - 5,
         )
-        if order:
+        if isinstance(order, dict) and order.get("uuid"):
             return order
         self.abort_buy = True
         self.logger.critical("시장가 매수 결과 불명확 → 동일 봇의 재주문 차단")
@@ -233,8 +289,10 @@ class TradingBot:
             return None
         submitted_at = time.time()
         order = self.api.buy_limit_order(self.ticker, price, volume)
-        if order:
+        if isinstance(order, dict) and order.get("uuid"):
             return order
+        if order:
+            self.logger.critical(f"지정가 매수 응답에 UUID 없음: {order}")
         time.sleep(1)
         order = self._find_recent_matching_order(
             side="bid",
@@ -243,7 +301,7 @@ class TradingBot:
             volume=volume,
             created_after_ts=submitted_at - 5,
         )
-        if order:
+        if isinstance(order, dict) and order.get("uuid"):
             return order
         self.abort_buy = True
         self.logger.critical("지정가 매수 결과 불명확 → 동일 봇의 재주문 차단")
@@ -312,6 +370,52 @@ class TradingBot:
 
     def _clear_pending_buy_order(self):
         self.pending_buy_order = None
+
+    @staticmethod
+    def _order_has_execution(order: Any) -> bool:
+        if not isinstance(order, dict):
+            return False
+        return (
+            float(order.get("executed_volume", 0) or 0) > 0
+            or int(order.get("trades_count", 0) or 0) > 0
+            or float(order.get("executed_funds", 0) or 0) > 0
+            or float(order.get("paid_fee", 0) or 0) > 0
+        )
+
+    def _cancel_residual_limit_buy_after_fill(self, pending_buy: dict) -> bool:
+        """Confirm that no residual bid can fill after a position is registered."""
+        if pending_buy.get("order_type") != "limit":
+            return True
+        terminal_state = str(pending_buy.get("terminal_state") or "")
+        if terminal_state in {"cancel", "done"}:
+            return True
+        uuid = pending_buy.get("uuid")
+        if not uuid:
+            self.logger.critical("체결된 지정가 매수 UUID 없음 → 잔여 주문 확인 불가")
+            return False
+        try:
+            order_status = self.api.get_order(uuid)
+            state = str((order_status or {}).get("state") or "")
+            if state == "wait":
+                cancel_result = self.api.cancel_order(uuid)
+                cancel_state = str((cancel_result or {}).get("state") or "")
+                if cancel_state in {"cancel", "done"}:
+                    state = cancel_state
+                else:
+                    order_status = self.api.get_order(uuid)
+                    state = str((order_status or {}).get("state") or "")
+            if state not in {"cancel", "done"}:
+                self.logger.critical(
+                    f"부분체결 후 잔여 지정가 매수 종료 미확정: uuid={uuid}, state={state}"
+                )
+                return False
+            self.logger.info(
+                f"부분/전체 체결 후 잔여 지정가 매수 종료 확인: uuid={uuid}, state={state}"
+            )
+            return True
+        except Exception as exc:
+            self.logger.warning(f"잔여 지정가 매수 종료 확인 실패: uuid={uuid}, err={exc}")
+            return False
 
     def _get_resume_state_from_trade_log(self) -> dict:
         """

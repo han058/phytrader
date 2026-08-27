@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""ARMED-only Upbit M5 candle stream for healthy breakout execution."""
+"""Upbit candle stream used as a low-latency transport for live strategies."""
 
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import queue
 import threading
@@ -17,13 +19,17 @@ import pandas as pd
 WS_URL = "wss://api.upbit.com/websocket/v1"
 
 
-def _candle_time(message: dict[str, Any]) -> Optional[pd.Timestamp]:
+def _candle_time(
+    message: dict[str, Any],
+    *,
+    minutes: int = 5,
+) -> Optional[pd.Timestamp]:
     kst_value = message.get("candle_date_time_kst")
     if kst_value:
         timestamp = pd.Timestamp(kst_value)
         if timestamp.tzinfo is not None:
             timestamp = timestamp.tz_convert("Asia/Seoul").tz_localize(None)
-        return timestamp.floor("5min")
+        return timestamp.floor(f"{int(minutes)}min")
     utc_value = message.get("candle_date_time_utc")
     if not utc_value:
         return None
@@ -32,12 +38,18 @@ def _candle_time(message: dict[str, Any]) -> Optional[pd.Timestamp]:
         timestamp = timestamp.tz_localize("UTC")
     else:
         timestamp = timestamp.tz_convert("UTC")
-    return timestamp.tz_convert("Asia/Seoul").tz_localize(None).floor("5min")
+    return timestamp.tz_convert("Asia/Seoul").tz_localize(None).floor(
+        f"{int(minutes)}min"
+    )
 
 
-def _candle_payload(message: dict[str, Any]) -> Optional[dict[str, Any]]:
+def _candle_payload(
+    message: dict[str, Any],
+    *,
+    minutes: int = 5,
+) -> Optional[dict[str, Any]]:
     ticker = str(message.get("code") or "").upper()
-    candle_time = _candle_time(message)
+    candle_time = _candle_time(message, minutes=minutes)
     if not ticker or candle_time is None:
         return None
     try:
@@ -61,11 +73,26 @@ def _candle_payload(message: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 
 class HealthyBreakoutCandleStream:
-    """Keep a dynamic candle.5m subscription and emit completed ARMED candles."""
+    """Keep a dynamic candle subscription and cache recent OHLCV locally."""
 
-    def __init__(self, logger, *, url: str = WS_URL) -> None:
+    def __init__(
+        self,
+        logger,
+        *,
+        url: str = WS_URL,
+        minutes: int = 5,
+        log_prefix: str = "HEALTHY_BREAKOUT",
+        history_size: int = 240,
+        emit_completed: bool = True,
+    ) -> None:
+        if int(minutes) <= 0:
+            raise ValueError("minutes must be positive")
         self.logger = logger
         self.url = url
+        self.minutes = int(minutes)
+        self.log_prefix = str(log_prefix)
+        self.history_size = max(30, int(history_size))
+        self.emit_completed = bool(emit_completed)
         self._stop_event = threading.Event()
         self._subscription_changed = threading.Event()
         self._lock = threading.Lock()
@@ -74,6 +101,10 @@ class HealthyBreakoutCandleStream:
         self._connected = False
         self._thread: Optional[threading.Thread] = None
         self._latest: dict[str, dict[str, Any]] = {}
+        self._history: dict[
+            str,
+            OrderedDict[pd.Timestamp, dict[str, Any]],
+        ] = {}
         self._completed: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1024)
         self._last_message_at = 0.0
         self._reconnects = 0
@@ -92,6 +123,9 @@ class HealthyBreakoutCandleStream:
                 "last_message_at": self._last_message_at,
                 "reconnects": self._reconnects,
                 "queued": self._completed.qsize(),
+                "history_ready": sum(
+                    1 for rows in self._history.values() if len(rows) >= 30
+                ),
             }
 
     def start(self) -> None:
@@ -100,7 +134,7 @@ class HealthyBreakoutCandleStream:
         self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._thread_main,
-            name="healthy-breakout-m5-websocket",
+            name=f"{self.log_prefix.lower()}-m{self.minutes}-websocket",
             daemon=True,
         )
         self._thread.start()
@@ -122,6 +156,7 @@ class HealthyBreakoutCandleStream:
             self._generation += 1
             for ticker in removed:
                 self._latest.pop(ticker, None)
+                self._history.pop(ticker, None)
         self._subscription_changed.set()
         return True
 
@@ -163,27 +198,167 @@ class HealthyBreakoutCandleStream:
             "max_receive_latency_ms": max(latencies) if latencies else None,
         }
 
-    def _handle_message(self, message: dict[str, Any]) -> None:
-        payload = _candle_payload(message)
+    def history_tickers(self, *, min_bars: int = 30) -> set[str]:
+        required = max(1, int(min_bars))
+        with self._lock:
+            return {
+                ticker
+                for ticker, rows in self._history.items()
+                if len(rows) >= required
+            }
+
+    def clear_history(self, tickers: Optional[Iterable[str]] = None) -> int:
+        """Drop cached candles that may span a WebSocket delivery gap."""
+        normalized = (
+            None
+            if tickers is None
+            else {str(ticker).upper() for ticker in tickers if ticker}
+        )
+        with self._lock:
+            targets = (
+                set(self._history) | set(self._latest)
+                if normalized is None
+                else normalized
+            )
+            cleared = sum(
+                1
+                for ticker in targets
+                if ticker in self._history or ticker in self._latest
+            )
+            for ticker in targets:
+                self._history.pop(ticker, None)
+                self._latest.pop(ticker, None)
+            if normalized is None:
+                self._last_message_at = 0.0
+        return cleared
+
+    def seed_history(self, ticker: str, frame: Optional[pd.DataFrame]) -> int:
+        """Merge one REST snapshot without overwriting fresher WebSocket rows."""
+        if frame is None or frame.empty:
+            return 0
+        normalized_ticker = str(ticker).upper()
+        seed_rows: OrderedDict[pd.Timestamp, dict[str, Any]] = OrderedDict()
+        for candle_time, row in frame.tail(self.history_size).iterrows():
+            try:
+                stamp = pd.Timestamp(candle_time)
+                if stamp.tzinfo is not None:
+                    stamp = stamp.tz_convert("Asia/Seoul").tz_localize(None)
+                stamp = stamp.floor(f"{self.minutes}min")
+                seed_rows[stamp] = {
+                    "ticker": normalized_ticker,
+                    "candle_time": stamp,
+                    "open": float(row["open"]),
+                    "high": float(row["high"]),
+                    "low": float(row["low"]),
+                    "close": float(row["close"]),
+                    "volume": float(row["volume"]),
+                    "value": float(
+                        row.get("value", float(row["close"]) * float(row["volume"]))
+                    ),
+                    "exchange_timestamp_ms": 0,
+                    "received_at": 0.0,
+                }
+            except (KeyError, TypeError, ValueError):
+                continue
+        with self._lock:
+            if normalized_ticker not in self._tickers:
+                return 0
+            merged = OrderedDict(seed_rows)
+            for stamp, payload in self._history.get(
+                normalized_ticker,
+                OrderedDict(),
+            ).items():
+                merged[stamp] = payload
+            self._history[normalized_ticker] = OrderedDict(
+                sorted(merged.items())[-self.history_size :]
+            )
+            return len(self._history[normalized_ticker])
+
+    def warm_history(
+        self,
+        tickers: Iterable[str],
+        fetch_candles,
+        *,
+        count: int = 200,
+        workers: int = 8,
+    ) -> dict[str, Any]:
+        """Warm the local cache once; live scans never fall back to blocking REST."""
+        normalized = sorted({str(ticker).upper() for ticker in tickers if ticker})
+        ready_tickers: list[str] = []
+        failed_tickers: list[str] = []
+        errors: list[str] = []
+
+        def fetch_one(ticker: str):
+            return ticker, fetch_candles(ticker, int(count))
+
+        with ThreadPoolExecutor(max_workers=max(1, int(workers))) as executor:
+            futures = {executor.submit(fetch_one, ticker): ticker for ticker in normalized}
+            for future in as_completed(futures):
+                ticker = futures[future]
+                try:
+                    _, frame = future.result()
+                    if self.seed_history(ticker, frame) >= 30:
+                        ready_tickers.append(ticker)
+                    else:
+                        failed_tickers.append(ticker)
+                        errors.append(f"{ticker}:no_usable_history")
+                except Exception as exc:
+                    failed_tickers.append(ticker)
+                    errors.append(f"{ticker}:{type(exc).__name__}:{exc}")
+        return {
+            "requested": len(normalized),
+            "ready": len(ready_tickers),
+            "ready_tickers": sorted(ready_tickers),
+            "failed_tickers": sorted(failed_tickers),
+            "errors": len(errors),
+            "error_details": errors[:10],
+        }
+
+    def get_history(self, ticker: str, count: int = 200) -> Optional[pd.DataFrame]:
+        normalized_ticker = str(ticker).upper()
+        with self._lock:
+            rows = list(self._history.get(normalized_ticker, OrderedDict()).values())
+        if not rows:
+            return None
+        frame = pd.DataFrame(rows[-max(1, int(count)) :]).set_index("candle_time")
+        return frame[["open", "high", "low", "close", "volume", "value"]].sort_index()
+
+    def _handle_message(
+        self,
+        message: dict[str, Any],
+        *,
+        generation: Optional[int] = None,
+    ) -> None:
+        payload = _candle_payload(message, minutes=self.minutes)
         if payload is None:
             return
         ticker = str(payload["ticker"])
         with self._lock:
+            if generation is not None and int(generation) != self._generation:
+                return
             if ticker not in self._tickers:
                 return
             previous = self._latest.get(ticker)
             self._last_message_at = float(payload["received_at"])
+            current_time = pd.Timestamp(payload["candle_time"])
+            if previous is not None:
+                previous_time = pd.Timestamp(previous["candle_time"])
+                if current_time < previous_time:
+                    return
+            history = self._history.setdefault(ticker, OrderedDict())
+            history[current_time] = payload
+            while len(history) > self.history_size:
+                history.popitem(last=False)
             if previous is None:
                 self._latest[ticker] = payload
                 return
             previous_time = pd.Timestamp(previous["candle_time"])
-            current_time = pd.Timestamp(payload["candle_time"])
-            if current_time < previous_time:
-                return
             if current_time == previous_time:
                 self._latest[ticker] = payload
                 return
             self._latest[ticker] = payload
+        if not self.emit_completed:
+            return
         try:
             self._completed.put_nowait(previous)
         except queue.Full:
@@ -192,21 +367,25 @@ class HealthyBreakoutCandleStream:
             except queue.Empty:
                 pass
             self._completed.put_nowait(previous)
-            self.logger.warning("[HEALTHY_BREAKOUT][WS] completed candle queue overflow")
+            self.logger.warning(
+                f"[{self.log_prefix}][WS] completed candle queue overflow"
+            )
 
     def _thread_main(self) -> None:
         try:
             asyncio.run(self._run())
         except Exception as exc:
             self.logger.error(
-                f"[HEALTHY_BREAKOUT][WS] thread stopped: {type(exc).__name__}: {exc}"
+                f"[{self.log_prefix}][WS] thread stopped: {type(exc).__name__}: {exc}"
             )
 
     async def _run(self) -> None:
         try:
             import websockets
         except ImportError:
-            self.logger.error("[HEALTHY_BREAKOUT][WS] websockets dependency unavailable")
+            self.logger.error(
+                f"[{self.log_prefix}][WS] websockets dependency unavailable"
+            )
             return
         while not self._stop_event.is_set():
             with self._lock:
@@ -220,7 +399,7 @@ class HealthyBreakoutCandleStream:
                 subscription = [
                     {"ticket": str(uuid.uuid4())},
                     {
-                        "type": "candle.5m",
+                        "type": f"candle.{self.minutes}m",
                         "codes": list(tickers),
                         "is_only_realtime": False,
                     },
@@ -237,7 +416,7 @@ class HealthyBreakoutCandleStream:
                     with self._lock:
                         self._connected = True
                     self.logger.info(
-                        f"[HEALTHY_BREAKOUT][WS] connected armed={len(tickers)}"
+                        f"[{self.log_prefix}][WS] connected tickers={len(tickers)}"
                     )
                     self._subscription_changed.clear()
                     while not self._stop_event.is_set():
@@ -251,12 +430,12 @@ class HealthyBreakoutCandleStream:
                             continue
                         if isinstance(raw, bytes):
                             raw = raw.decode("utf-8")
-                        self._handle_message(json.loads(raw))
+                        self._handle_message(json.loads(raw), generation=generation)
             except Exception as exc:
                 with self._lock:
                     self._reconnects += 1
                 self.logger.warning(
-                    f"[HEALTHY_BREAKOUT][WS] reconnect: {type(exc).__name__}: {exc}"
+                    f"[{self.log_prefix}][WS] reconnect: {type(exc).__name__}: {exc}"
                 )
                 await asyncio.to_thread(self._stop_event.wait, 1.0)
             finally:
