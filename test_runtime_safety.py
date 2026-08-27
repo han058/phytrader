@@ -176,6 +176,32 @@ class RuntimeSafetyTests(unittest.TestCase):
         self.assertFalse(bot._cancel_pending_buy_order("test"))
         self.assertIsNotNone(bot.pending_buy_order)
 
+    def test_resume_state_matches_last_buy_snapshot_after_partial_sell(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trade_results.log"
+            path.write_text(
+                "2026-08-27 10:00:00,KRW-TEST,BUY,100,10,0,0,"
+                "buy,entry_type=example,mode=live\n"
+                "2026-08-27 10:05:00,KRW-TEST,BUY,90,10,0,0,"
+                "avg_down,count=1,mode=live\n"
+                "2026-08-27 10:10:00,KRW-TEST,PARTIAL_SELL,96,8,1,1000,"
+                "partial-take-profit,mode=live\n",
+                encoding="utf-8",
+            )
+            bot = TradingBot.__new__(TradingBot)
+            bot.ticker = "KRW-TEST"
+            bot.trade_log_path = path
+            bot.logger = _SilentLogger()
+            state = bot._get_resume_state_from_trade_log()
+            self.assertEqual(state["logged_avg_price"], 95.0)
+            self.assertEqual(state["logged_remaining_volume"], 12.0)
+            matches, reason = bot._resume_state_matches_holding(
+                state,
+                avg_price=95.0,
+                volume=12.0,
+            )
+            self.assertTrue(matches, reason)
+
     def test_non_live_trade_rows_are_detected(self):
         self.assertFalse(is_non_live_trade_reason("tp,mode=live"))
         self.assertTrue(is_non_live_trade_reason("sl,mode=shadow"))

@@ -417,15 +417,9 @@ class TradingBot:
             self.logger.warning(f"잔여 지정가 매수 종료 확인 실패: uuid={uuid}, err={exc}")
             return False
 
-    def _get_resume_state_from_trade_log(self) -> dict:
-        """
-        현재 미청산 구간(마지막 SELL 이후)의 상태를 복구한다.
-        - 부분청산 여부/가격
-        - 추가매수 횟수
-        - 진입 시각
-        - 브레이크아웃 정책 메타(policy, sl)
-        """
-        state = {
+    @staticmethod
+    def _empty_resume_state() -> dict:
+        return {
             "entry_time": None,
             "extra_buy_count": 0,
             "partial_taken": False,
@@ -438,7 +432,19 @@ class TradingBot:
             "pivot_low": None,
             "entry_type": None,
             "signal_reference_close": None,
+            "logged_avg_price": None,
+            "logged_remaining_volume": None,
         }
+
+    def _get_resume_state_from_trade_log(self) -> dict:
+        """
+        현재 미청산 구간(마지막 SELL 이후)의 상태를 복구한다.
+        - 부분청산 여부/가격
+        - 추가매수 횟수
+        - 진입 시각
+        - 브레이크아웃 정책 메타(policy, sl)
+        """
+        state = self._empty_resume_state()
         if not self.trade_log_path.exists():
             return state
 
@@ -489,10 +495,43 @@ class TradingBot:
         if not open_cycle_rows:
             return state
 
-        buy_rows = [r for r in open_cycle_rows if r["side"] == "BUY"]
+        # SELL 누락 등으로 오래된 BUY가 남아 있어도, 마지막 신규 BUY는 새 포지션
+        # 경계로 취급한다. avg_down만 같은 포지션의 증분으로 이어 붙인다.
+        base_buy_indices = [
+            i
+            for i, row in enumerate(open_cycle_rows)
+            if row["side"] == "BUY" and "avg_down" not in str(row["reason"] or "")
+        ]
+        cycle_start = base_buy_indices[-1] if base_buy_indices else 0
+        position_cycle_rows = open_cycle_rows[cycle_start:]
+        buy_rows = [r for r in position_cycle_rows if r["side"] == "BUY"]
         if buy_rows:
             state["entry_time"] = buy_rows[0]["ts"]
-            state["extra_buy_count"] = max(0, len(buy_rows) - 1)
+            state["extra_buy_count"] = sum(
+                1 for row in buy_rows if "avg_down" in str(row["reason"] or "")
+            )
+            # 일반 BUY는 체결 후 전체 보유 스냅샷이고 avg_down BUY는 증분이다.
+            # 두 형식을 순서대로 재생해 현재 로그상 평단과 잔량을 계산한다.
+            logged_cost = 0.0
+            logged_volume = 0.0
+            for row in position_cycle_rows:
+                row_price = max(0.0, float(row["price"] or 0.0))
+                row_volume = max(0.0, float(row["volume"] or 0.0))
+                if row["side"] == "BUY":
+                    if "avg_down" in str(row["reason"] or "") and logged_volume > 0.0:
+                        logged_cost += row_price * row_volume
+                        logged_volume += row_volume
+                    else:
+                        logged_cost = row_price * row_volume
+                        logged_volume = row_volume
+                elif row["side"] == "PARTIAL_SELL" and logged_volume > 0.0:
+                    logged_avg = logged_cost / logged_volume
+                    logged_volume = max(0.0, logged_volume - row_volume)
+                    logged_cost = logged_avg * logged_volume
+            state["logged_avg_price"] = (
+                logged_cost / logged_volume if logged_volume > 0.0 else None
+            )
+            state["logged_remaining_volume"] = logged_volume or None
             reason = buy_rows[0]["reason"] or ""
             if "policy=" in reason:
                 state["signal_policy_reason"] = reason.split("policy=", 1)[1].split(",", 1)[0].strip()
@@ -530,6 +569,41 @@ class TradingBot:
             state["partial_taken"] = True
             state["partial_fill_price"] = partial_rows[-1]["price"]
         return state
+
+    def _resume_state_matches_holding(
+        self,
+        resume_state: Dict[str, Any],
+        avg_price: float,
+        volume: float,
+    ) -> Tuple[bool, str]:
+        """Require the logged open cycle to identify the same actual holding."""
+        if resume_state.get("entry_time") is None:
+            return False, "open_live_buy_missing"
+
+        logged_avg = float(resume_state.get("logged_avg_price") or 0.0)
+        logged_volume = float(resume_state.get("logged_remaining_volume") or 0.0)
+        if logged_avg <= 0.0 or logged_volume <= 0.0:
+            return False, "logged_holding_snapshot_missing"
+
+        actual_avg = float(avg_price)
+        actual_volume = float(volume)
+        price_tick = self._get_krw_tick_size(max(actual_avg, logged_avg))
+        price_tolerance = max(float(price_tick), actual_avg * 0.001)
+        volume_tolerance = max(1e-8, actual_volume * 0.001)
+        price_diff = abs(actual_avg - logged_avg)
+        volume_diff = abs(actual_volume - logged_volume)
+
+        if price_diff > price_tolerance:
+            return False, (
+                f"avg_mismatch(actual={actual_avg:.8f}, logged={logged_avg:.8f}, "
+                f"tol={price_tolerance:.8f})"
+            )
+        if volume_diff > volume_tolerance:
+            return False, (
+                f"volume_mismatch(actual={actual_volume:.8f}, logged={logged_volume:.8f}, "
+                f"tol={volume_tolerance:.8f})"
+            )
+        return True, "holding_snapshot_match"
 
     def _wait_for_order_fill(self, order_uuid: str, max_wait_sec: int = 3) -> Tuple[bool, float]:
         """
