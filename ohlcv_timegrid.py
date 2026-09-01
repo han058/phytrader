@@ -86,7 +86,7 @@ def normalize_ohlcv_time_grid(
     grid_end = anchor + pd.Timedelta(minutes=step * elapsed_steps)
     grid = pd.date_range(anchor, grid_end, freq=frequency)
     if "_actual_candle" in out:
-        actual_source = out["_actual_candle"].fillna(False).astype(bool)
+        actual_source = out["_actual_candle"].eq(True)
     else:
         actual_source = pd.Series(True, index=out.index, dtype=bool)
     actual = actual_source.reindex(grid, fill_value=False)
