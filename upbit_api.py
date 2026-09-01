@@ -114,7 +114,23 @@ class UpbitAPI:
             kwargs = {"interval": interval, "count": count}
             if to is not None:
                 kwargs["to"] = to
-            return self._retry_call(pyupbit.get_ohlcv, ticker, **kwargs)
+            frame = self._retry_call(pyupbit.get_ohlcv, ticker, **kwargs)
+            minutes = interval_minutes(interval)
+            if minutes is None:
+                return frame
+            end = datetime.now()
+            if to is not None:
+                # pyupbit's `to` parameter is UTC even though returned indices are KST.
+                end = pd.Timestamp(to)
+                if end.tzinfo is None:
+                    end = end.tz_localize("UTC")
+                end = end.tz_convert("Asia/Seoul").tz_localize(None)
+            return normalize_ohlcv_time_grid(
+                frame,
+                minutes=minutes,
+                end=end,
+                limit=count,
+            )
         except Exception as e:
             self.logger.error(f"OHLCV 조회 실패: {e}")
             return None

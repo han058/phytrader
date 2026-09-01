@@ -79,6 +79,14 @@ def fetch_ohlcv_period(
         df = pd.concat(dfs)
         df = df[~df.index.duplicated(keep='last')]
         df = df.sort_index()
+        minutes = interval_minutes(interval)
+        if minutes is not None:
+            df = normalize_ohlcv_time_grid(
+                df,
+                minutes=minutes,
+                end=parsed_time_kst or datetime.now(),
+                limit=count,
+            )
 
         if parsed_time_kst is not None:
             max_time = df.index.max()

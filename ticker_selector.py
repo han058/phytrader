@@ -258,7 +258,18 @@ def fetch_ohlcv_minutes_via_http(
                     idx = pd.to_datetime([it["candle_date_time_kst"] for it in reversed(data)], errors="coerce")
                 df = pd.DataFrame(rows, index=idx)
                 df.index.name = "time"
-                return df
+                dense_end: Any = datetime.now()
+                if to:
+                    parsed_to = pd.Timestamp(to)
+                    if parsed_to.tzinfo is None:
+                        parsed_to = parsed_to.tz_localize("UTC")
+                    dense_end = parsed_to.tz_convert(KST_TZ).tz_localize(None)
+                return normalize_ohlcv_time_grid(
+                    df,
+                    minutes=minutes,
+                    end=dense_end,
+                    limit=count,
+                )
 
             # 비정상 상태코드 로깅 (429 등)
             body = (r.text or "").replace("\n", " ")[:200]
@@ -277,17 +288,17 @@ def fetch_ohlcv_minutes_via_http(
 
 
 def _drop_incomplete_last_candle(df: pd.DataFrame, minutes: int = 5) -> pd.DataFrame:
-    """마지막 캔들이 미완성일 가능성이 있으면 제거."""
+    """실제 경과시간 기준으로 완성된 캔들만 남긴다."""
     try:
         if df is None or len(df) == 0:
             return df
-        last_time = df.index[-1]
-        # df는 KST 기준 타임스탬프이므로 로컬 시간과 비교
-        if datetime.now() - last_time < pd.Timedelta(minutes=minutes):
-            return df.iloc[:-1]
+        now = pd.Timestamp.now(tz=KST_TZ).tz_localize(None)
+        index = pd.to_datetime(df.index, errors="coerce")
+        if getattr(index, "tz", None) is not None:
+            index = index.tz_convert(KST_TZ).tz_localize(None)
+        return df.loc[(index + pd.Timedelta(minutes=minutes)) <= now]
     except Exception:
         return df
-    return df
 
 
 def fetch_ohlcv(ticker: str, count: int = DEFAULT_OHLCV_COUNT) -> Optional[pd.DataFrame]:
@@ -300,7 +311,14 @@ def fetch_ohlcv(ticker: str, count: int = DEFAULT_OHLCV_COUNT) -> Optional[pd.Da
     # count <= 200이면 단일 요청
     if count <= API_SINGLE_LIMIT:
         df = _fetch_ohlcv_single(ticker, count)
-        return _drop_incomplete_last_candle(df, minutes=5)
+        dense = normalize_ohlcv_time_grid(
+            df,
+            minutes=5,
+            end=datetime.now(),
+            limit=count + 1,
+        )
+        completed = _drop_incomplete_last_candle(dense, minutes=5)
+        return completed.tail(count) if completed is not None else None
 
     # count > 200이면 페이지네이션으로 여러 번 요청 후 병합
     dfs = []
@@ -333,7 +351,14 @@ def fetch_ohlcv(ticker: str, count: int = DEFAULT_OHLCV_COUNT) -> Optional[pd.Da
     result = pd.concat(dfs[::-1])
     result = result[~result.index.duplicated(keep='last')]
     result = result.sort_index()
-    return _drop_incomplete_last_candle(result, minutes=5)
+    result = normalize_ohlcv_time_grid(
+        result,
+        minutes=5,
+        end=datetime.now(),
+        limit=count + 1,
+    )
+    completed = _drop_incomplete_last_candle(result, minutes=5)
+    return completed.tail(count) if completed is not None else None
 
 
 def _fetch_ohlcv_single(ticker: str, count: int, to: Optional[str] = None) -> Optional[pd.DataFrame]:
