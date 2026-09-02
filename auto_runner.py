@@ -117,10 +117,15 @@ def _stream_delivery_changed(
     before: Dict[str, Any],
     after: Dict[str, Any],
 ) -> bool:
+    """Return whether candle delivery was interrupted during a live scan.
+
+    A subscription generation change is intentional and the stream preserves
+    history for tickers that remain subscribed.  Treating it as a delivery gap
+    erased every warm cache and could hide the only actionable M1 candle.
+    """
     return bool(
         not bool(before.get("connected"))
         or not bool(after.get("connected"))
-        or int(after.get("generation") or 0) != int(before.get("generation") or 0)
         or int(after.get("reconnects") or 0) != int(before.get("reconnects") or 0)
     )
 

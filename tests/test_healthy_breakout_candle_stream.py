@@ -70,6 +70,69 @@ def test_previous_subscription_generation_cannot_repopulate_cleared_cache():
     assert stream.get_history("KRW-TEST") is None
 
 
+def test_subscription_growth_preserves_unchanged_ticker_history():
+    logger = SimpleNamespace(warning=lambda *_args, **_kwargs: None)
+    stream = HealthyBreakoutCandleStream(
+        logger,
+        minutes=1,
+        log_prefix="EXPECTED_KRW",
+        emit_completed=False,
+    )
+    stream.set_tickers(["KRW-TEST"])
+    index = pd.date_range("2026-08-21 08:30:00", periods=30, freq="1min")
+    seeded = pd.DataFrame(
+        {
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 20.0,
+            "value": 2_000.0,
+        },
+        index=index,
+    )
+    assert stream.seed_history("KRW-TEST", seeded) == 30
+
+    assert stream.set_tickers(["KRW-TEST", "KRW-NEW"])
+
+    history = stream.get_history("KRW-TEST")
+    assert history is not None
+    assert len(history) == 30
+    assert stream.history_tickers(min_bars=30) == {"KRW-TEST"}
+    assert stream.get_history("KRW-NEW") is None
+
+
+def test_subscription_removal_drops_only_removed_ticker_history():
+    logger = SimpleNamespace(warning=lambda *_args, **_kwargs: None)
+    stream = HealthyBreakoutCandleStream(
+        logger,
+        minutes=1,
+        log_prefix="EXPECTED_KRW",
+        emit_completed=False,
+    )
+    stream.set_tickers(["KRW-KEEP", "KRW-REMOVE"])
+    index = pd.date_range("2026-08-21 08:30:00", periods=30, freq="1min")
+    seeded = pd.DataFrame(
+        {
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 20.0,
+            "value": 2_000.0,
+        },
+        index=index,
+    )
+    assert stream.seed_history("KRW-KEEP", seeded) == 30
+    assert stream.seed_history("KRW-REMOVE", seeded) == 30
+
+    assert stream.set_tickers(["KRW-KEEP", "KRW-NEW"])
+
+    assert stream.get_history("KRW-KEEP") is not None
+    assert stream.get_history("KRW-REMOVE") is None
+    assert stream.history_tickers(min_bars=30) == {"KRW-KEEP"}
+
+
 def test_one_minute_stream_merges_seed_and_live_candles_without_rest_replay():
     logger = SimpleNamespace(warning=lambda *_args, **_kwargs: None)
     stream = HealthyBreakoutCandleStream(
