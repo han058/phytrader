@@ -45,6 +45,26 @@ class RuntimeSafetyTests(unittest.TestCase):
             self.assertTrue(ready, reason)
             self.assertEqual(realized, -40_000.0)
 
+    def test_current_prices_use_one_public_request_for_all_holdings(self):
+        calls = []
+        api = UpbitAPI.__new__(UpbitAPI)
+        api.logger = _SilentLogger()
+        api._rate_limit = lambda name: calls.append(("rate", name))
+
+        def retry_call(_func, markets):
+            calls.append(("request", list(markets)))
+            return {"KRW-BTC": 100.0, "KRW-ETH": 50.0}
+
+        api._retry_call = retry_call
+        prices = api.get_current_prices(["KRW-BTC", "KRW-ETH", "KRW-BTC"])
+
+        self.assertEqual(prices, {"KRW-BTC": 100.0, "KRW-ETH": 50.0})
+        self.assertEqual(calls.count(("rate", "get_current_prices")), 1)
+        self.assertEqual(
+            [item for item in calls if item[0] == "request"],
+            [("request", ["KRW-BTC", "KRW-ETH"])],
+        )
+
     def test_submit_wrapper_rechecks_preflight_before_order(self):
         calls = {"count": 0}
 

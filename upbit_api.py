@@ -93,6 +93,30 @@ class UpbitAPI:
             self.logger.error(f"현재가 조회 실패: {e}")
             return None
 
+    def get_current_prices(self, tickers: Iterable[str]) -> Dict[str, float]:
+        """Fetch multiple public ticker prices in one rate-limited request."""
+        markets = list(dict.fromkeys(str(ticker) for ticker in tickers if ticker))
+        if not markets:
+            return {}
+        self._rate_limit("get_current_prices")
+        try:
+            result = self._retry_call(pyupbit.get_current_price, markets)
+            if isinstance(result, dict):
+                prices = {}
+                for ticker, value in result.items():
+                    try:
+                        price = float(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if price > 0.0:
+                        prices[str(ticker)] = price
+                return prices
+            if len(markets) == 1 and result:
+                return {markets[0]: float(result)}
+        except Exception as e:
+            self.logger.error(f"복수 현재가 조회 실패: {e}")
+        return {}
+
     def get_orderbook(self, ticker: str) -> Optional[Dict]:
         self._rate_limit("get_orderbook")
         try:
