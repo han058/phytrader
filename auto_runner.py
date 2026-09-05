@@ -65,6 +65,21 @@ def _optional_float(value: Any) -> Optional[float]:
         return None
 
 
+def _success_only_cache(
+    fetcher: Callable[[str], Optional[pd.DataFrame]],
+) -> Callable[[str], Optional[pd.DataFrame]]:
+    """Share successful candle reads while allowing transient failures to retry."""
+    cache: Dict[str, Optional[pd.DataFrame]] = {}
+
+    def fetch(ticker: str) -> Optional[pd.DataFrame]:
+        key = str(ticker)
+        if cache.get(key) is None:
+            cache[key] = fetcher(key)
+        return cache.get(key)
+
+    return fetch
+
+
 class _BackgroundFullScan:
     """Keep the slow full-market scan from blocking minute-close strategies."""
 
