@@ -31,6 +31,16 @@ class RuntimeSafetyTests(unittest.TestCase):
             path.write_text("on", encoding="utf-8")
             self.assertEqual(get_trading_switch_status(path), (True, "switch_on"))
 
+    def test_trade_logs_are_split_between_live_and_dry_run(self):
+        self.assertEqual(
+            trade_log_path_for_mode(dry_run=False),
+            REAL_TRADE_RESULTS_LOG,
+        )
+        self.assertEqual(
+            trade_log_path_for_mode(dry_run=True),
+            DRY_RUN_TRADE_RESULTS_LOG,
+        )
+
     def test_daily_realized_profit_uses_live_rows_in_kst_trading_day(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "trades.log"

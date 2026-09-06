@@ -36,18 +36,14 @@ def is_trading_enabled(path: Optional[Path] = None) -> bool:
     return enabled
 
 
-def trade_mode(*, simulation_mode: Optional[str], dry_run: bool) -> str:
-    if simulation_mode == "no_balance":
-        return "shadow"
+def trade_mode(*, dry_run: bool) -> str:
     if dry_run:
         return "dry_run"
     return "live"
 
 
-def trade_log_path_for_mode(*, simulation_mode: Optional[str], dry_run: bool) -> Path:
-    mode = trade_mode(simulation_mode=simulation_mode, dry_run=dry_run)
-    if mode == "shadow":
-        return SHADOW_TRADE_RESULTS_LOG
+def trade_log_path_for_mode(*, dry_run: bool) -> Path:
+    mode = trade_mode(dry_run=dry_run)
     if mode == "dry_run":
         return DRY_RUN_TRADE_RESULTS_LOG
     return REAL_TRADE_RESULTS_LOG
