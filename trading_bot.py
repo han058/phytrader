@@ -382,6 +382,46 @@ class TradingBot:
             or float(order.get("paid_fee", 0) or 0) > 0
         )
 
+    @classmethod
+    def _pending_buy_holdings_match_execution(
+        cls,
+        pending_buy: dict,
+        order_status: Any,
+        actual_avg_price: float,
+        actual_balance: float,
+    ) -> bool:
+        """Accept holdings only when they can be attributed to this buy order."""
+        actual_avg_price = float(actual_avg_price or 0.0)
+        actual_balance = float(actual_balance or 0.0)
+        prev_volume = float(pending_buy.get("prev_volume") or 0.0)
+        added_volume = actual_balance - prev_volume
+        if actual_avg_price <= 0.0 or added_volume <= 0.0:
+            return False
+        if not cls._order_has_execution(order_status):
+            return False
+
+        executed_volume = float((order_status or {}).get("executed_volume", 0) or 0)
+        if executed_volume > 0.0:
+            # Balances and order status can arrive in separate API snapshots.  Wait
+            # until virtually all reported execution is visible instead of turning
+            # an old dust balance into a new position.
+            tolerance = max(executed_volume * 0.005, 1e-12)
+            return added_volume + tolerance >= executed_volume
+
+        executed_funds = float((order_status or {}).get("executed_funds", 0) or 0)
+        if executed_funds > 0.0:
+            added_funds = actual_avg_price * added_volume
+            tolerance = max(executed_funds * 0.05, 1.0)
+            return added_funds + tolerance >= executed_funds
+
+        # A trade count without volume/funds is still execution evidence, but a
+        # microscopic pre-existing balance is not.  One won of added value is
+        # enough to keep any genuine partial fill under management.
+        return (
+            int((order_status or {}).get("trades_count", 0) or 0) > 0
+            and actual_avg_price * added_volume >= 1.0
+        )
+
     def _cancel_residual_limit_buy_after_fill(self, pending_buy: dict) -> bool:
         """Confirm that no residual bid can fill after a position is registered."""
         if pending_buy.get("order_type") != "limit":
