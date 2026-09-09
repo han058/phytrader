@@ -89,6 +89,7 @@ class TradingBot:
             return None
         return {
             "vwap": spent / acquired_volume,
+            "timestamp_ms": float((orderbook or {}).get("timestamp") or 0.0),
             "best_ask": best_ask,
             "best_bid": best_bid,
             "worst_ask": worst_ask,
