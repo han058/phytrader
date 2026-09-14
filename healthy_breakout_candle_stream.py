@@ -84,6 +84,7 @@ class HealthyBreakoutCandleStream:
         log_prefix: str = "HEALTHY_BREAKOUT",
         history_size: int = 240,
         emit_completed: bool = True,
+        reset_on_disconnect: bool = False,
     ) -> None:
         if int(minutes) <= 0:
             raise ValueError("minutes must be positive")
@@ -93,12 +94,14 @@ class HealthyBreakoutCandleStream:
         self.log_prefix = str(log_prefix)
         self.history_size = max(30, int(history_size))
         self.emit_completed = bool(emit_completed)
+        self.reset_on_disconnect = bool(reset_on_disconnect)
         self._stop_event = threading.Event()
         self._subscription_changed = threading.Event()
         self._lock = threading.Lock()
         self._tickers: tuple[str, ...] = ()
         self._generation = 0
         self._connected = False
+        self._connected_since = 0.0
         self._thread: Optional[threading.Thread] = None
         self._latest: dict[str, dict[str, Any]] = {}
         self._history: dict[
@@ -118,6 +121,7 @@ class HealthyBreakoutCandleStream:
         with self._lock:
             return {
                 "connected": self._connected,
+                "connected_since": self._connected_since,
                 "tickers": len(self._tickers),
                 "generation": self._generation,
                 "last_message_at": self._last_message_at,
@@ -154,6 +158,13 @@ class HealthyBreakoutCandleStream:
             removed = set(self._tickers) - set(normalized)
             self._tickers = normalized
             self._generation += 1
+            if self.reset_on_disconnect:
+                # The replacement subscription is not observing markets yet.
+                self._connected = False
+                self._connected_since = 0.0
+                self._last_message_at = 0.0
+                self._latest.clear()
+                self._history.clear()
             for ticker in removed:
                 self._latest.pop(ticker, None)
                 self._history.pop(ticker, None)
@@ -323,6 +334,52 @@ class HealthyBreakoutCandleStream:
         frame = pd.DataFrame(rows[-max(1, int(count)) :]).set_index("candle_time")
         return frame[["open", "high", "low", "close", "volume", "value"]].sort_index()
 
+    def completed_history_snapshot(
+        self, now: Any,
+    ) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
+        """Freeze native completed candles and their delivery epoch together."""
+        cutoff = pd.Timestamp(now)
+        if cutoff.tzinfo is not None:
+            cutoff = cutoff.tz_convert("Asia/Seoul").tz_localize(None)
+        with self._lock:
+            transport = {
+                "connected": self._connected,
+                "connected_since": self._connected_since,
+                "generation": self._generation,
+                "reconnects": self._reconnects,
+                "last_message_at": self._last_message_at,
+            }
+            transport["retained_from"] = {
+                ticker: next(iter(history))
+                for ticker, history in self._history.items()
+                if len(history) >= self.history_size
+            }
+            rows = {
+                ticker: [dict(row) for row in history.values()]
+                for ticker, history in self._history.items()
+            } if self._connected else {}
+        frames = {}
+        for ticker, history in rows.items():
+            completed = [
+                row for row in history
+                if row["candle_time"] + pd.Timedelta(minutes=self.minutes) <= cutoff
+            ]
+            if completed:
+                frame = pd.DataFrame(completed).set_index("candle_time")
+                frames[ticker] = frame[
+                    ["open", "high", "low", "close", "volume", "value"]
+                ].sort_index()
+        return frames, transport
+
+    def _mark_disconnected(self) -> None:
+        with self._lock:
+            self._connected = False
+            self._connected_since = 0.0
+            if self.reset_on_disconnect:
+                self._history.clear()
+                self._latest.clear()
+                self._last_message_at = 0.0
+
     def _handle_message(
         self,
         message: dict[str, Any],
@@ -414,7 +471,10 @@ class HealthyBreakoutCandleStream:
                 ) as websocket:
                     await websocket.send(json.dumps(subscription))
                     with self._lock:
+                        if self.reset_on_disconnect and generation != self._generation:
+                            continue
                         self._connected = True
+                        self._connected_since = time.time()
                     self.logger.info(
                         f"[{self.log_prefix}][WS] connected tickers={len(tickers)}"
                     )
@@ -432,6 +492,7 @@ class HealthyBreakoutCandleStream:
                             raw = raw.decode("utf-8")
                         self._handle_message(json.loads(raw), generation=generation)
             except Exception as exc:
+                self._mark_disconnected()
                 with self._lock:
                     self._reconnects += 1
                 self.logger.warning(
@@ -439,5 +500,4 @@ class HealthyBreakoutCandleStream:
                 )
                 await asyncio.to_thread(self._stop_event.wait, 1.0)
             finally:
-                with self._lock:
-                    self._connected = False
+                self._mark_disconnected()
