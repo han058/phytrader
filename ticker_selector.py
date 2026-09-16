@@ -157,9 +157,8 @@ def _load_market_info(force: bool = False) -> bool:
 
             # 유의 종목 (warning=true)
             event = m.get("market_event", {})
-            caution = event.get("caution") or {}
-            has_caution = isinstance(caution, dict) and any(value is True for value in caution.values())
-            if event.get("warning") is True or has_caution:
+            # Caution flags describe market activity; they are not trading warnings.
+            if event.get("warning") is True:
                 warnings.add(ticker)
         _korean_names = names
         _warning_tickers = warnings
@@ -178,7 +177,7 @@ def get_korean_name(ticker: str) -> str:
 
 
 def get_warning_ticker_status(ticker: str, *, force: bool = False) -> Tuple[bool, bool, str]:
-    """Return warning/caution status and readiness for a production buy gate."""
+    """Return trading-warning status and readiness for a production buy gate."""
     loaded = _load_market_info(force=force)
     if not loaded:
         return False, False, _market_info_last_error or "market_info_unavailable"
@@ -188,7 +187,7 @@ def get_warning_ticker_status(ticker: str, *, force: bool = False) -> Tuple[bool
 
 
 def is_warning_ticker(ticker: str, *, force: bool = False, fail_closed: bool = True) -> bool:
-    """업비트 warning/caution 지정 종목 여부를 확인한다.
+    """업비트 거래유의종목(warning=true) 지정 여부를 확인한다.
 
     Production callers fail closed when the detailed market list cannot be
     verified. Order paths should also pass ``force=True`` to avoid a stale
