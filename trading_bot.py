@@ -347,6 +347,7 @@ class TradingBot:
             line = f"{ts},{self.ticker},{side},{price:.8f},{volume:.8f},{profit_rate:.4f},{profit_amount:.0f},{reason}\n"
             with self.trade_log_path.open("a", encoding="utf-8") as f:
                 f.write(line)
+
         except Exception as e:
             self.logger.error(f"trade log 기록 실패: {e}")
 
