@@ -16,6 +16,7 @@ from daily_anchor_attention import (
     snapshot_valid,
 )
 from upbit_rate_limiter import acquire_slot
+VOLUME_AREAS_VERSION = VERSION
 
 
 class DailyAnchorAttentionRefresh:
@@ -27,6 +28,8 @@ class DailyAnchorAttentionRefresh:
         self.path = path
         self.payload = load_snapshot(path)
         if self.payload.get("config") != asdict(config):
+            self.payload = {}
+        if self.payload.get("volume_areas_version") != VOLUME_AREAS_VERSION:
             self.payload = {}
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="daily-anchor")
         self.future = None
@@ -137,6 +140,7 @@ class DailyAnchorAttentionRefresh:
             raise ValueError("all daily fetches failed")
         as_of = kst()
         return {"version": VERSION, "as_of": as_of.isoformat(),
+                "volume_areas_version": VOLUME_AREAS_VERSION,
                 "valid_until": (next_refresh(as_of) + pd.Timedelta(minutes=30)).isoformat(),
                 "config": asdict(self.config), "tickers": records,
                 "watch_count": sum(r.get("state") == "watch" for r in records.values()),
