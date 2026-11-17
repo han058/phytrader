@@ -50,6 +50,18 @@ def _push(stream, ticker="KRW-SAMPLE", stamp="2026-09-08 22:15:00", **kwargs):
         stream._handle_message(_message(ticker, stamp, **kwargs))
 
 
+def test_completed_research_context_includes_latest_close_not_forming_bar():
+    stream = _stream("KRW-SAMPLE")
+    _push(stream, stamp="2026-09-08 22:15:00")
+    _push(stream, stamp="2026-09-08 22:20:00", close=999.)
+    context, stats = build_forming_m5_context(
+        {"KRW-SAMPLE": _frame("2026-09-08 22:10")}, stream,
+        now=pd.Timestamp("2026-09-08 22:20:02"), completed_only=True)
+    assert stats["ready"] == 1
+    assert context["KRW-SAMPLE"].index[-1] == pd.Timestamp("2026-09-08 22:15")
+    assert context["KRW-SAMPLE"].close.iloc[-1] != 999.
+
+
 def test_whole_observed_quiet_interval_is_zero_not_repeated_volume():
     stream = _stream("KRW-QUIET")
     result, stats = build_forming_m5_context(

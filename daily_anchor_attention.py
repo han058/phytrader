@@ -32,8 +32,8 @@ def refresh_slot(value) -> pd.Timestamp:
     now = kst(value)
     day = now.normalize()
     slots = [day + pd.Timedelta(hours=8, minutes=20),
-             day + pd.Timedelta(hours=9, minutes=5)]
-    return max([day - pd.Timedelta(days=1) + pd.Timedelta(hours=9, minutes=5)]
+             day + pd.Timedelta(hours=9)]
+    return max([day - pd.Timedelta(days=1) + pd.Timedelta(hours=9)]
                + [slot for slot in slots if slot <= now])
 
 
@@ -42,7 +42,7 @@ def next_refresh(value) -> pd.Timestamp:
     day = now.normalize()
     return min(slot for slot in (
         day + pd.Timedelta(hours=8, minutes=20),
-        day + pd.Timedelta(hours=9, minutes=5),
+        day + pd.Timedelta(hours=9),
         day + pd.Timedelta(days=1, hours=8, minutes=20),
     ) if slot > now)
 

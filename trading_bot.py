@@ -261,14 +261,29 @@ class TradingBot:
                 return order
         return None
 
+    def _acknowledge_buy_attempt(self, order):
+        if getattr(getattr(self, "config", None), "dry_run", False):
+            return
+        guard = getattr(self, "buy_attempt_guard", None)
+        if guard is not None and hasattr(guard, "acknowledge"):
+            try:
+                guard.acknowledge(order)
+            except Exception as exc:
+                # Submission was already durably recorded. Never lose an actual
+                # order/position merely because the acknowledgement write failed.
+                self.logger.critical("Order acknowledgement persistence failed: %s", exc)
+
     def _submit_market_buy_once(self, amount: float) -> Optional[dict]:
         # The earlier strategy preflight can precede several data/balance calls.
         # Re-check here so the warning flag and live switch are fresh at submit time.
         if not self._production_buy_preflight():
             return None
+        if not self._authorize_buy_attempt():
+            return None
         submitted_at = time.time()
         order = self.api.buy_market_order(self.ticker, amount)
         if isinstance(order, dict) and order.get("uuid"):
+            self._acknowledge_buy_attempt(order)
             return order
         if order:
             self.logger.critical(f"시장가 매수 응답에 UUID 없음: {order}")
@@ -280,6 +295,7 @@ class TradingBot:
             created_after_ts=submitted_at - 5,
         )
         if isinstance(order, dict) and order.get("uuid"):
+            self._acknowledge_buy_attempt(order)
             return order
         self.abort_buy = True
         self.logger.critical("시장가 매수 결과 불명확 → 동일 봇의 재주문 차단")
@@ -288,9 +304,12 @@ class TradingBot:
     def _submit_limit_buy_once(self, price: float, volume: float) -> Optional[dict]:
         if not self._production_buy_preflight():
             return None
+        if not self._authorize_buy_attempt():
+            return None
         submitted_at = time.time()
         order = self.api.buy_limit_order(self.ticker, price, volume)
         if isinstance(order, dict) and order.get("uuid"):
+            self._acknowledge_buy_attempt(order)
             return order
         if order:
             self.logger.critical(f"지정가 매수 응답에 UUID 없음: {order}")
@@ -303,6 +322,7 @@ class TradingBot:
             created_after_ts=submitted_at - 5,
         )
         if isinstance(order, dict) and order.get("uuid"):
+            self._acknowledge_buy_attempt(order)
             return order
         self.abort_buy = True
         self.logger.critical("지정가 매수 결과 불명확 → 동일 봇의 재주문 차단")

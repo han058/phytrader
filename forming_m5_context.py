@@ -28,7 +28,7 @@ def context_delivery_changed(before: Mapping[str, Any], after: Mapping[str, Any]
 
 
 def build_forming_m5_context(
-    base_map: Mapping[str, pd.DataFrame], stream: Any, *, now: Any,
+    base_map: Mapping[str, pd.DataFrame], stream: Any, *, now: Any, completed_only: bool = False,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
     """Overlay native M5 only; never turn M1 into price/volume candles.
 
@@ -39,6 +39,8 @@ def build_forming_m5_context(
     clock = _kst(now)
     required = (clock.floor("min") - pd.Timedelta(minutes=1)).floor("5min")
     required -= pd.Timedelta(minutes=5)
+    if completed_only:
+        required = clock.floor("5min")-pd.Timedelta(minutes=5)
     updates, transport = stream.completed_history_snapshot(clock)
     wall_time = clock.tz_localize("Asia/Seoul").timestamp()
     usable = bool(

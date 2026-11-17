@@ -7,6 +7,7 @@ import asyncio
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import math
 import queue
 import threading
 import time
@@ -333,6 +334,64 @@ class HealthyBreakoutCandleStream:
             return None
         frame = pd.DataFrame(rows[-max(1, int(count)) :]).set_index("candle_time")
         return frame[["open", "high", "low", "close", "volume", "value"]].sort_index()
+
+    def freeze(self) -> dict[str, Any]:
+        """Copy delivery state and native rows atomically, without pandas work."""
+        with self._lock:
+            return dict(minutes=self.minutes, history_size=self.history_size, tickers=self._tickers,
+                        connected=self._connected, connected_since=self._connected_since,
+                        generation=self._generation, reconnects=self._reconnects,
+                        last_message_at=self._last_message_at,
+                        history={ticker: [(stamp, dict(row)) for stamp, row in rows.items()]
+                                 for ticker, rows in self._history.items()})
+
+    def recent_activity_snapshot(self, max_age=120):
+        """Refresh priority only; forming volume never authorizes a trade."""
+        now = time.time()
+        with self._lock:
+            if not self._connected:
+                return {}
+            return {ticker: row["value"] for ticker, row in self._latest.items()
+                    if 0 <= now-row["received_at"] <= max_age
+                    and math.isfinite(row["value"]) and row["value"] >= 0}
+
+    @classmethod
+    def from_frozen(cls, payload, logger):
+        stream = cls(logger, minutes=payload["minutes"], history_size=payload["history_size"])
+        stream._tickers = tuple(payload["tickers"])
+        for key in ("connected", "connected_since", "generation", "reconnects", "last_message_at"):
+            setattr(stream, "_"+key, payload[key])
+        stream._history = {ticker: OrderedDict((stamp, dict(row)) for stamp, row in rows)
+                           for ticker, rows in payload["history"].items()}
+        return stream
+
+    def completed_value_snapshot(self, now: Any, *, window_minutes: int = 5) -> dict[str, float]:
+        """Cheap necessary-condition input, not a signal or entry permission.
+
+        Return actual traded value in the same completed M1 prefix used by the
+        anchor detector. Unknown/invalid values stay eligible for full validation.
+        """
+        if self.minutes != 1:
+            raise ValueError("completed value snapshot requires native M1")
+        cutoff = pd.Timestamp(now)
+        if cutoff.tzinfo is not None:
+            cutoff = cutoff.tz_convert("Asia/Seoul").tz_localize(None)
+        cutoff = cutoff.floor("min")
+        start = (cutoff - pd.Timedelta(minutes=1)).floor(f"{window_minutes}min")
+        with self._lock:
+            rows = {ticker: tuple(history.items()) for ticker, history in self._history.items()}
+        totals = {}
+        for ticker, history in rows.items():
+            values = []
+            for stamp, row in history:
+                if start <= stamp < cutoff:
+                    value = float(row["value"])
+                    if not math.isfinite(value) or value < 0:
+                        values = [float("inf")]
+                        break
+                    values.append(value)
+            totals[ticker] = math.fsum(values)
+        return totals
 
     def completed_history_snapshot(
         self, now: Any,
