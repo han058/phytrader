@@ -50,6 +50,29 @@ def _push(stream, ticker="KRW-SAMPLE", stamp="2026-09-08 22:15:00", **kwargs):
         stream._handle_message(_message(ticker, stamp, **kwargs))
 
 
+def test_scoped_native_snapshot_preserves_requested_candles_and_delivery_epoch():
+    stream = _stream("KRW-A", "KRW-B")
+    _push(stream, "KRW-A")
+    _push(stream, "KRW-B")
+    full, full_transport = stream.completed_history_snapshot(NOW)
+    scoped, scoped_transport = stream.completed_history_snapshot(NOW, tickers=["KRW-A"])
+    assert set(full) == {"KRW-A", "KRW-B"} and set(scoped) == {"KRW-A"}
+    pd.testing.assert_frame_equal(full["KRW-A"], scoped["KRW-A"])
+    for key in ("connected", "connected_since", "generation", "reconnects", "last_message_at"):
+        assert full_transport[key] == scoped_transport[key]
+    assert stream.completed_history_snapshot(NOW, tickers=[])[0] == {}
+
+
+def test_context_only_materializes_requested_native_tickers():
+    stream = _stream("KRW-A", "KRW-B")
+    _push(stream, "KRW-A")
+    _push(stream, "KRW-B")
+    with patch.object(stream, "completed_history_snapshot", wraps=stream.completed_history_snapshot) as snapshot:
+        result, _ = build_forming_m5_context({"KRW-A": _frame("2026-09-08 22:10")}, stream, now=NOW)
+    assert set(snapshot.call_args.kwargs["tickers"]) == {"KRW-A"}
+    assert set(result) == {"KRW-A"}
+
+
 def test_completed_research_context_includes_latest_close_not_forming_bar():
     stream = _stream("KRW-SAMPLE")
     _push(stream, stamp="2026-09-08 22:15:00")

@@ -394,9 +394,10 @@ class HealthyBreakoutCandleStream:
         return totals
 
     def completed_history_snapshot(
-        self, now: Any,
+        self, now: Any, *, tickers: Optional[Iterable[str]] = None,
     ) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
         """Freeze native completed candles and their delivery epoch together."""
+        requested = None if tickers is None else frozenset(tickers)
         cutoff = pd.Timestamp(now)
         if cutoff.tzinfo is not None:
             cutoff = cutoff.tz_convert("Asia/Seoul").tz_localize(None)
@@ -411,17 +412,19 @@ class HealthyBreakoutCandleStream:
             transport["retained_from"] = {
                 ticker: next(iter(history))
                 for ticker, history in self._history.items()
-                if len(history) >= self.history_size
+                if (requested is None or ticker in requested) and len(history) >= self.history_size
             }
             rows = {
                 ticker: [dict(row) for row in history.values()]
                 for ticker, history in self._history.items()
+                if requested is None or ticker in requested
             } if self._connected else {}
         frames = {}
+        duration = pd.Timedelta(minutes=self.minutes)
         for ticker, history in rows.items():
             completed = [
                 row for row in history
-                if row["candle_time"] + pd.Timedelta(minutes=self.minutes) <= cutoff
+                if row["candle_time"] + duration <= cutoff
             ]
             if completed:
                 frame = pd.DataFrame(completed).set_index("candle_time")

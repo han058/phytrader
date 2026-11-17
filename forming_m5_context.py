@@ -41,7 +41,7 @@ def build_forming_m5_context(
     required -= pd.Timedelta(minutes=5)
     if completed_only:
         required = clock.floor("5min")-pd.Timedelta(minutes=5)
-    updates, transport = stream.completed_history_snapshot(clock)
+    updates, transport = stream.completed_history_snapshot(clock, tickers=base_map.keys())
     wall_time = clock.tz_localize("Asia/Seoul").timestamp()
     usable = bool(
         transport.get("connected")
