@@ -78,7 +78,12 @@ class DailyAnchorAttentionRefresh:
             records = {t: r for t, r in self.payload.get("tickers", {}).items()
                        if (r.get("volume_areas") or {}).get("daily_cutoff") == session_open(now).isoformat()}
             records[ticker] = record
-            self.payload = self._payload(records, [], now)
+            # The worker can finish after the queue drain. Late progress must
+            # preserve the completed slot and its failure-only retry scope.
+            payload = self._payload(records, self.payload.get("failed_tickers", []), now)
+            if "refresh_slot" in self.payload:
+                payload["refresh_slot"] = self.payload["refresh_slot"]
+            self.payload = payload
             updated.append(ticker)
         if updated:
             self.logger.info("[DAILY_ANCHOR] incremental ready count=%s tickers=%s cutoff=%s",

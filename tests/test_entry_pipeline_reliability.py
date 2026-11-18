@@ -178,6 +178,7 @@ def test_ready_daily_ticker_is_published_before_other_tickers_finish(tmp_path):
         data = refresh.poll(now)
         assert list(data["tickers"]) == ["KRW-READY"]
         assert snapshot_valid(data, now)
+        assert "refresh_slot" not in data
         assert not refresh.future.done()
     finally:
         refresh.close()
@@ -209,6 +210,76 @@ def test_failed_daily_ticker_retries_without_rebuilding_ready_tickers(tmp_path):
         assert refresh._scan_targets == {"KRW-FAILED"}
         assert list(refresh._scan_seed) == ["KRW-READY"]
         assert refresh.executor.submit.call_count == 1
+    finally:
+        refresh.close()
+
+
+@pytest.mark.parametrize("failed", [[], ["KRW-FAILED"]])
+def test_late_daily_progress_preserves_completed_slot_and_retry_scope(tmp_path, failed):
+    refresh = DailyAnchorAttentionRefresh(path=tmp_path/"state.json", scan=lambda: {})
+    refresh.executor.shutdown()
+    refresh.executor = Mock()
+    refresh.executor.submit.return_value = Future()
+    now = kst("2026-11-18 09:23:21")
+    refresh.pending_slot = refresh_slot(now)
+    record = dict(state="no_anchor", volume_areas=dict(daily_cutoff=session_open(now).isoformat()))
+    result = refresh._payload({"KRW-READY": record}, failed, now)
+    future = Future()
+    refresh.future = future
+
+    def finish_after_queue_drain():
+        # Model the worker publishing its last record between the queue drain
+        # and the completion check, without relying on thread timing.
+        refresh.progress.put(("KRW-READY", record, now))
+        future.set_result(result)
+        return True
+
+    try:
+        with patch.object(future, "done", side_effect=finish_after_queue_drain):
+            completed = refresh.poll(now)
+        assert completed["refresh_slot"] == refresh_slot(now).isoformat()
+        assert not refresh.progress.empty()
+        refresh.executor.submit.assert_not_called()
+
+        published = refresh.poll(now+pd.Timedelta(seconds=1))
+        assert published.get("refresh_slot") == completed["refresh_slot"]
+        assert published["failed_tickers"] == failed
+        assert published["tickers"] == completed["tickers"]
+        assert refresh.progress.empty()
+        refresh.executor.submit.assert_not_called()
+
+        refresh.poll(now+pd.Timedelta(seconds=11))
+        if failed:
+            refresh.executor.submit.assert_called_once_with(refresh.scan)
+            assert refresh._scan_targets == set(failed)
+            assert refresh._scan_seed == completed["tickers"]
+        else:
+            refresh.executor.submit.assert_not_called()
+            assert refresh.future is None
+    finally:
+        refresh.close()
+
+
+@pytest.mark.parametrize("boundary", ["2026-11-18 08:20", "2026-11-18 09:00"])
+def test_late_daily_progress_does_not_suppress_next_scheduled_refresh(tmp_path, boundary):
+    refresh = DailyAnchorAttentionRefresh(path=tmp_path/"state.json", scan=lambda: {})
+    refresh.executor.shutdown()
+    refresh.executor = Mock()
+    refresh.executor.submit.return_value = Future()
+    now = kst(boundary)
+    before = now-pd.Timedelta(seconds=1)
+    record = dict(state="no_anchor", volume_areas=dict(daily_cutoff=session_open(before).isoformat()))
+    refresh.payload = refresh._payload({"KRW-READY": record}, [], before)
+    refresh.payload["refresh_slot"] = refresh_slot(before).isoformat()
+    refresh.pending_slot = refresh_slot(before)
+    refresh.progress.put(("KRW-READY", record, before))
+    try:
+        refresh.poll(now)
+        assert refresh.payload.get("refresh_slot") == refresh_slot(before).isoformat()
+        assert refresh.pending_slot == refresh_slot(now)
+        refresh.executor.submit.assert_called_once_with(refresh.scan)
+        assert refresh._scan_targets is None
+        assert refresh._scan_seed == {}
     finally:
         refresh.close()
 
