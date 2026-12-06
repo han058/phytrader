@@ -159,10 +159,30 @@ class UpbitAPI:
             self.logger.error(f"OHLCV 조회 실패: {e}")
             return None
 
-    def get_order(self, uuid: str) -> Optional[Dict]:
+    def _order_query(self, endpoint: str, params: dict):
+        # Older pyupbit sends signed GET parameters in the body; Upbit can
+        # reject that request before an order status ever reaches the bot.
+        response = requests.get(
+            "https://api.upbit.com/v1/" + endpoint, params=params,
+            headers=self.upbit._request_headers(params), timeout=(2, 5), allow_redirects=False,
+        )
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError(f"unexpected order query HTTP {response.status_code}")
+        return response.json()
+
+    def get_order(self, uuid: str) -> Optional[Dict | list]:
+        # Existing TP recovery callers pass a KRW market to list open orders.
+        if uuid.startswith("KRW-"):
+            return self.get_orders(uuid, state="wait")
         self._rate_limit("get_order")
         try:
-            return self._retry_call(self.upbit.get_order, uuid)
+            order = self._retry_call(self._order_query, "order", {"uuid": uuid})
+            if (not isinstance(order, dict) or order.get("uuid") != uuid
+                or order.get("state") not in {"wait", "watch", "cancel", "done"}
+                or order.get("executed_volume") is None):
+                raise ValueError("incomplete or mismatched order response")
+            return order
         except Exception as e:
             self.logger.error(f"주문 조회 실패: {e}")
             return None
@@ -171,15 +191,18 @@ class UpbitAPI:
         """Return recent orders for reconciliation after an ambiguous response."""
         self._rate_limit("get_orders")
         try:
-            orders = self._retry_call(self.upbit.get_order, ticker, state=state)
-            if orders is None:
-                return None
-            if isinstance(orders, dict):
-                return [orders]
-            if isinstance(orders, list):
-                return orders
-            self.logger.error(f"잘못된 주문 목록 타입: {type(orders)}")
-            return None
+            if state not in {"wait", "watch", "done", "cancel"}:
+                raise ValueError(f"unsupported order state: {state}")
+            endpoint = "orders/open" if state in {"wait", "watch"} else "orders/closed"
+            orders = self._retry_call(self._order_query, endpoint, {
+                "market": ticker, "state": state, "limit": 100, "order_by": "desc",
+            })
+            if not isinstance(orders, list) or not all(
+                isinstance(o, dict) and o.get("market") == ticker and o.get("state") == state
+                and o.get("uuid") for o in orders
+            ):
+                raise ValueError("invalid or mismatched order list")
+            return orders
         except Exception as e:
             self.logger.error(f"주문 목록 조회 실패({ticker}, state={state}): {e}")
             return None
