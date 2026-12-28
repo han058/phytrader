@@ -1,0 +1,7 @@
+numpy>=1.26,<3
+pandas>=2.2,<3
+pyupbit==0.2.34
+requests>=2.32,<3
+websockets>=13,<18
+scikit-learn>=1.5,<2
+pytest>=8,<10

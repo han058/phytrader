@@ -1,33 +1,44 @@
-# Market Data and Quantitative Research
+# phytrader
 
-A public portfolio excerpt from a private Upbit KRW spot trading system. It demonstrates market-data engineering and research validation without publishing the live trading policy.
+An engineering portfolio built from a private Python system for Upbit KRW spot markets. The code shows how to handle sparse market data, overlapping scans, ambiguous order responses and recovery after a restart. The executable example runs **offline** on synthetic candles.
 
-## Included
+## Try it
 
-- OHLCV normalization on elapsed time, preserving synthetic no-trade intervals.
-- A process-shared request-rate limiter.
-- Selected aggregate research summaries and validation principles.
-
-## Deliberately omitted
-
-The production runner, order-management path, live entry and exit rules, ticker-specific configurations, capital allocation policy, deployment settings, and private datasets are not included. This repository cannot place trades and is not a runnable copy of the live bot.
-
-## Research
-
-The archive records useful observations as well as failed or inconclusive tests. It distinguishes candidate coverage from selection skill, and discovery performance from later-period validation. The summaries omit private per-trade records and raw market caches.
-
-See [`portfolio/RESEARCH_INDEX.md`](portfolio/RESEARCH_INDEX.md) for the selected studies and their status.
-
-## Validation
-
-Run the retained data-normalization tests with:
+Python 3.11 on macOS or Linux. The interprocess limiter uses POSIX file locks.
 
 ```sh
-python -m pytest tests/test_ohlcv_timegrid.py
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python auto_runner.py
+python -m pytest -q
 ```
 
-## Public history
+The replay needs no keys, exchange connection, accounts or data downloads. It closes two example positions and leaves one open. The report excludes that final position and shows an arithmetic sum of closed-trade returns, not an equity curve. The synthetic example illustrates mechanics, not historical performance.
 
-The public history retains selected data-engineering development and research summaries. Production strategy source, rule-bearing tests, and configuration history have been removed from the public lineage. Commit IDs therefore differ from the private project.
+## Code tour
+
+| Engineering problem | Implementation | What to inspect |
+| --- | --- | --- |
+| An exchange omits intervals without trades | [Time grid](ohlcv_timegrid.py), [market data](ticker_selector.py) | Keep the exchange's candle phase and distinguish a missing interval from a traded doji. |
+| A stream reconnects while scans are running | [WebSocket](healthy_breakout_candle_stream.py), [scheduler](entry_scan_scheduler.py), [runner](auto_runner.py) | Recover candle updates, avoid overlapping requests and preserve the original scan time. |
+| A request may have succeeded without a response | [Attempt ledger](anchor_release_strategy.py), [order reconciliation](trading_bot.py), [read adapter](upbit_api.py) | Record an attempt before submission; reconcile acknowledgements and residual orders. |
+| A process restarts between intent and fill | [SQLite ledger](base_swing_book.py) | Reject stale sell intents and apply a terminal fill only once, even after partial execution. |
+| An experiment accidentally sees the future | [Dataset](pattern_dataset_builder.py), [training](train_pattern_model.py), [replay](backtest.py) | Separate features from labels, split by timestamp and exclude the exit candle's subsequent low. |
+| A model must not block the trading loop | [Observation worker](rnn_shadow.py), [portable inference](rnn_shadow_model.py) | Keep observation and deferred outcome labels independent of entry permission. |
+
+See the [architecture and test guide](portfolio/ARCHITECTURE.md) and [five research summaries](portfolio/RESEARCH_INDEX.md), including negative results.
+
+## Public boundary
+
+The infrastructure is selected and adapted from the original code. [The EMA policy](strategy.py), its sample parameters and the offline runner entry point are for demonstration only. The provided exchange adapter has no order-writing implementation. Some standalone data utilities can read public market data; the notifier is optional. Neither is needed by the replay.
+
+Production signal combinations, tuned thresholds, per-asset overrides, sizing and exit policies, model weights, raw account data, credentials and deployment settings are not distributed.
+
+## History
+
+The original development line is represented by 552 sanitized commits with the original dates, parent relationships and merges. In 86 commits there is a public file change. The other 466 carry a `History only` note because their changes do not appear in the public tree. Subjects were generalized where necessary, author contact details replaced with GitHub's no-reply address, and commit IDs changed. Intermediate snapshots are historical excerpts, not standalone releases.
+
+The earlier 10-commit public showcase is retained as a merge parent. Subsequent public adaptations are separate from the reconstructed line.
 
 No license granting reuse is provided.

@@ -22,6 +22,8 @@ class TradingBot:
     _get_krw_tick_size = staticmethod(_current_krw_tick_size)
 
     def __init__(self, ticker, api, *, trade_log_path, permit=None):
+        if getattr(api, "paper_only", False) is not True:
+            raise ValueError("Order reconciliation requires a paper-only adapter")
         self.api = api
         self.ticker = ticker
         self.trade_log_path = trade_log_path

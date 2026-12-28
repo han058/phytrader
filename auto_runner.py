@@ -224,3 +224,33 @@ def _safe_float(v: object, default: float = 0.0) -> float:
         return float(v)  # type: ignore[arg-type]
     except Exception:
         return default
+
+
+def demo_candles() -> pd.DataFrame:
+    """Synthetic trades with a missing interval, a reversal and an open position."""
+    close = [100, 99, 98, 100, 101, 108, 107, 104, 98, 103, 99, 97, 98, 102, 103]
+    frame = pd.DataFrame(
+        {"close": close, "volume": 1.0, "warning": False},
+        index=pd.date_range("2024-01-02 09:00", periods=len(close), freq="5min"),
+    )
+    frame["open"] = frame["close"].shift(fill_value=close[0])
+    frame["high"] = frame[["open", "close"]].max(axis=1)
+    frame["low"] = frame[["open", "close"]].min(axis=1)
+    return frame.drop(frame.index[4])
+
+
+def main() -> None:
+    from backtest import print_results, run_backtest
+    from strategy import TradingStrategy
+
+    print("OFFLINE | KRW-DEMO | synthetic candles | example EMA policy")
+    trades, stats, position = run_backtest(
+        demo_candles(), ticker="KRW-DEMO", strategy=TradingStrategy(ma_window=3),
+        fee_rate=0.0005, slippage=0.001,
+    )
+    print_results(trades, stats)
+    print(f"Open positions excluded from results: {int(position is not None)}")
+
+
+if __name__ == "__main__":
+    main()

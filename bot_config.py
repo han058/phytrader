@@ -9,7 +9,7 @@ class Position:
     entry_volume: float
     entry_time: datetime
     highest_price: float
-
+    fee_rate: float = 0.0005
 
     def update_highest(self, current_price: float):
         if current_price > self.highest_price:
@@ -21,10 +21,9 @@ class Position:
         self.entry_volume = max(self.entry_volume - amount, 0)
 
     def get_profit_rate(self, current_price: float) -> float:
-        """수수료 0.05% 반영된 실질 수익률"""
-        FEE_RATE = 0.0005  # 0.05%
-        net_buy_price = self.entry_price * (1 + FEE_RATE)
-        net_sell_price = current_price * (1 - FEE_RATE)
+        """양방향 수수료를 반영한 수익률."""
+        net_buy_price = self.entry_price * (1 + self.fee_rate)
+        net_sell_price = current_price * (1 - self.fee_rate)
         return ((net_sell_price - net_buy_price) / net_buy_price) * 100
 
     def get_gross_profit_rate(self, current_price: float) -> float:
@@ -32,8 +31,4 @@ class Position:
         return ((current_price - self.entry_price) / self.entry_price) * 100
 
     def get_peak_profit(self) -> float:
-        """수수료 0.05% 반영된 최고점 실질 수익률"""
-        FEE_RATE = 0.0005  # 0.05%
-        net_buy_price = self.entry_price * (1 + FEE_RATE)
-        net_sell_price = self.highest_price * (1 - FEE_RATE)
-        return ((net_sell_price - net_buy_price) / net_buy_price) * 100
+        return self.get_profit_rate(self.highest_price)

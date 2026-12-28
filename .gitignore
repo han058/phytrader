@@ -15,3 +15,15 @@ models/
 .DS_Store
 .idea/
 .vscode/
+.pytest_cache/
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.pkl
+*.npz
+*.pem
+*.key
+*.lock
+*.json
+rnn_shadow_state/
+local_research/

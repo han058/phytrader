@@ -103,7 +103,7 @@ def print_report(results: dict, start_dt: datetime, end_dt: datetime, exclude: s
             profit_str = f"\033[91m{profit_str}\033[0m"  # 빨간색
 
         remaining = data["remaining_volume"]
-        remaining_str = f" (보유중)" if remaining > 0.0001 else ""
+        remaining_str = " (보유중)" if remaining > 0.0001 else ""
 
         print(f"{market:<12} {data['buy_count']:>6} {data['sell_count']:>6} {data['buy_settlement']:>14,.0f} {data['sell_settlement']:>14,.0f} {profit_str:>14}{remaining_str}")
 

@@ -5,9 +5,13 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 import time
 
+import numpy as np
 import pandas as pd
 import pyupbit
+from bot_config import Position
 from ohlcv_timegrid import interval_minutes, normalize_ohlcv_time_grid
+from signal_verifier import SignalVerifier
+from strategy import TradingStrategy
 
 API_SINGLE_LIMIT = 200
 
@@ -102,6 +106,93 @@ def fetch_ohlcv_period(
         return None
 
 
+def summarize_trades(trades: List[Dict]) -> Dict:
+    """Summarize completed round trips, not the mark of an open position."""
+    if not trades:
+        return {"total_trades": 0}
+
+    profits = [t["profit_pct"] for t in trades]
+    wins = [p for p in profits if p > 0]
+    losses = [p for p in profits if p <= 0]
+
+    stats = {
+        "total_trades": len(trades),
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate": len(wins) / len(trades) * 100,
+        "total_profit_pct": sum(profits),
+        "avg_profit_pct": sum(profits) / len(profits),
+        "max_profit_pct": max(profits),
+        "max_loss_pct": min(profits),
+        "avg_hold_candles": sum(t["hold_candles"] for t in trades) / len(trades),
+    }
+
+    # 청산 이유별 통계
+    exit_reasons: Dict[str, Dict[str, float]] = {}
+    for t in trades:
+        reason = t["exit_reason"]
+        if reason not in exit_reasons:
+            exit_reasons[reason] = {"count": 0, "profit_sum": 0}
+        exit_reasons[reason]["count"] += 1
+        exit_reasons[reason]["profit_sum"] += t["profit_pct"]
+    stats["exit_reasons"] = exit_reasons
+
+    return stats
+
+
+def run_backtest(frame: pd.DataFrame, *, ticker: str, strategy: TradingStrategy,
+                 fee_rate: float, slippage: float) -> tuple[List[Dict], Dict, Optional[Position]]:
+    """Replay closed 5-minute bars; enter and exit on the next traded open."""
+    if not 0 <= fee_rate < 1 or not 0 <= slippage < 1:
+        raise ValueError("costs must be fractions in [0, 1)")
+    if frame.empty:
+        return [], summarize_trades([]), None
+    if not isinstance(frame.index, pd.DatetimeIndex) or frame.index.hasnans or not frame.index.is_unique:
+        raise ValueError("unique candle timestamps required")
+    if any((frame.index - frame.index.min()) % pd.Timedelta(minutes=5) != pd.Timedelta(0)):
+        raise ValueError("expected a 5-minute grid")
+    prices = frame[["open", "high", "low", "close"]].astype(float)
+    if not (np.isfinite(prices) & (prices > 0)).all().all():
+        raise ValueError("missing or invalid candle price")
+    grid = normalize_ohlcv_time_grid(frame, minutes=5)
+    decisions = strategy.decisions(grid)
+    verifier = SignalVerifier()
+    trades = []
+    position = None
+    pending = "hold"
+    for i, (timestamp, row) in enumerate(grid.iterrows()):
+        if not row["_actual_candle"]:
+            continue
+        # The warning status is known at the open. No other data from this
+        # candle (especially its high or low) determines a pending fill.
+        warning = row.get("warning")
+        eligible = isinstance(warning, (bool, np.bool_)) and not warning
+        if pending == "buy" and position is None and eligible:
+            price = row["open"] * (1 + slippage)
+            position = Position(ticker, price, 1.0, timestamp, price, fee_rate)
+            entry_idx = i
+        elif pending == "sell" and position is not None:
+            price = row["open"] * (1 - slippage)
+            path = grid.iloc[entry_idx:i]
+            trades.append({
+                "entry_time": position.entry_time, "entry_price": position.entry_price,
+                "exit_time": timestamp, "exit_price": price,
+                "profit_pct": position.get_profit_rate(price), "hold_candles": i - entry_idx,
+                "drawdown_pct": verifier.get_path_drawdown_pct(
+                    path, position.entry_time, timestamp, position.entry_price
+                ),
+                "entry_type": "example_ema", "exit_reason": "example_down",
+            })
+            position = None
+        if position is not None:
+            position.update_highest(row["high"])
+        pending = decisions.iat[i]
+        if pending == "buy" and not eligible:
+            pending = "hold"
+    return trades, summarize_trades(trades), position
+
+
+
 def print_results(trades: List[Dict], stats: Dict):
     """결과 출력"""
     if not trades:
@@ -116,7 +207,7 @@ def print_results(trades: List[Dict], stats: Dict):
     print(f"승리: {stats['wins']} / 패배: {stats['losses']}")
     print(f"승률: {stats['win_rate']:.1f}%")
 
-    print(f"\n총 수익률: {stats['total_profit_pct']:+.2f}%")
+    print(f"\n거래별 수익률 단순합: {stats['total_profit_pct']:+.2f}%")
     print(f"평균 수익률: {stats['avg_profit_pct']:+.2f}%")
     print(f"최대 수익: {stats['max_profit_pct']:+.2f}%")
     print(f"최대 손실: {stats['max_loss_pct']:+.2f}%")
