@@ -1,6 +1,12 @@
 # phytrader
 
-An engineering portfolio built from a private Python system for Upbit KRW spot markets. The code shows how to handle sparse market data, overlapping scans, ambiguous order responses and recovery after a restart. The executable example runs **offline** on synthetic candles.
+Python engineering portfolio for a live Upbit spot trading system and a read-only Korean equity research console. It covers market data, order recovery, broker reconciliation and publication of session-specific charts. The executable replay runs **offline** on synthetic candles.
+
+[![Cetus console: separate execution and observation health](portfolio/screens/overview.jpg)](portfolio/CONSOLE.md)
+
+**[Cetus 운영 화면과 설계 사례 · 한국어](portfolio/CONSOLE.md)** · [Architecture](portfolio/ARCHITECTURE.md) · [Research archive](portfolio/RESEARCH_INDEX.md)
+
+The screenshots are cropped from the running application. Private account views, trading rules, the hosted gateway and all credentials are excluded.
 
 ## Try it
 
@@ -20,6 +26,9 @@ The replay needs no keys, exchange connection, accounts or data downloads. It cl
 
 | Engineering problem | Implementation | What to inspect |
 | --- | --- | --- |
+| A stale instrument remains on a watchlist | [Market selection](ticker_selector.py) | Intersect with active KRW listings before candle reads and report missing instruments separately. |
+| Summary and detail pages refresh at different times | [Stock snapshots](stock_snapshot.py), [tests](tests/test_stock_snapshot.py) | Match a chart to its session, coalesce unchanged reports and reject an older publication. |
+| Incomplete broker history resembles a real gain | [Broker reports](account_reports.py), [trade history](coin_reports.py), [tests](tests/test_coin_reports.py) | Split saturated pages, reconcile totals and leave carried-in cost unknown. |
 | An exchange omits intervals without trades | [Time grid](ohlcv_timegrid.py), [market data](ticker_selector.py) | Keep the exchange's candle phase and distinguish a missing interval from a traded doji. |
 | A stream reconnects while scans are running | [WebSocket](healthy_breakout_candle_stream.py), [scheduler](entry_scan_scheduler.py), [runner](auto_runner.py) | Recover candle updates, avoid overlapping requests and preserve the original scan time. |
 | A request may have succeeded without a response | [Attempt ledger](anchor_release_strategy.py), [order reconciliation](trading_bot.py), [read adapter](upbit_api.py) | Record an attempt before submission; reconcile acknowledgements and residual orders. |

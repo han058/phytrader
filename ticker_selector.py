@@ -199,6 +199,28 @@ def is_warning_ticker(ticker: str, *, force: bool = False, fail_closed: bool = T
     return warning
 
 
+def build_universe(ranked, watchlist=(), *, audit=None):
+    """Check current KRW listings before requesting candles. No private watchlist."""
+    ranked = list(ranked)
+    universe = dict.fromkeys([*ranked, *watchlist])
+    refresh = any(t not in _korean_names for t in ranked)
+    if not _load_market_info(force=refresh):
+        if audit is not None:
+            audit["market_info_unavailable"] = True
+        return []
+    selected, unlisted, warnings = [], [], []
+    for ticker in universe:
+        if ticker not in _korean_names or not ticker.startswith("KRW-"):
+            unlisted.append(ticker)
+        elif ticker in _warning_tickers:
+            warnings.append(ticker)
+        else:
+            selected.append(ticker)
+    if audit is not None:
+        audit.update(market_info_unavailable=False, unlisted_tickers=unlisted, warnings=warnings)
+    return selected
+
+
 def _respect_rate_limit():
     # Global limiter shared by multiple runner processes.
     acquire_slot()
